@@ -415,6 +415,8 @@ jobs:
               static let barAngle: Float = 30 * Float.pi / 180 // перемычка под углом ~30° к линии Солнце—центр
               static let pitchTan: Float = tanf(17 * Float.pi / 180)
               static let armStart: Float = 10                  // рукава начинаются у концов перемычки
+              static let planeSize: Float = 140                // размер слоёв с запасом: края галактики мягкие и неровные
+              static let armOuter: [Float] = [68, 50, 60, 44]  // каждый рукав заканчивается на своём расстоянии
           }
 
           struct GalaxyTextures {
@@ -443,10 +445,10 @@ jobs:
                   cam.zNear = 0.1
                   cam.zFar = 5000
                   cam.wantsHDR = true
-                  cam.bloomIntensity = 0.85
-                  cam.bloomThreshold = 0.55
+                  cam.bloomIntensity = 0.6
+                  cam.bloomThreshold = 0.7
                   cam.bloomBlurRadius = 14
-                  cam.vignettingIntensity = 0.45
+                  cam.vignettingIntensity = 0.5
                   cam.vignettingPower = 1.0
                   cam.saturation = 1.1
                   cameraNode.camera = cam
@@ -455,14 +457,14 @@ jobs:
                   let tex = GalaxyScene.makeTextures(size: 2048)
 
                   // Слой 1: тёмно-синяя полупрозрачная дымка диска (три слоя для объёма)
-                  rotor.addChildNode(GalaxyScene.layer(image: tex.glow, additive: true, y: 0, rot: 0, scale: 1.0, opacity: 1.0, order: 0))
-                  rotor.addChildNode(GalaxyScene.layer(image: tex.glow, additive: true, y: 1.4, rot: 0.12, scale: 0.94, opacity: 0.45, order: 0))
-                  rotor.addChildNode(GalaxyScene.layer(image: tex.glow, additive: true, y: -1.4, rot: -0.15, scale: 0.90, opacity: 0.40, order: 0))
+                  rotor.addChildNode(GalaxyScene.layer(image: tex.glow, additive: true, y: 0, rot: 0, scale: 1.0, opacity: 0.9, order: 0))
+                  rotor.addChildNode(GalaxyScene.layer(image: tex.glow, additive: true, y: 1.4, rot: 0.12, scale: 0.94, opacity: 0.30, order: 0))
+                  rotor.addChildNode(GalaxyScene.layer(image: tex.glow, additive: true, y: -1.4, rot: -0.15, scale: 0.90, opacity: 0.28, order: 0))
 
                   // Слой 2: коричневая туманность внутри галактики
-                  rotor.addChildNode(GalaxyScene.layer(image: tex.brown, additive: true, y: 0.3, rot: 0.0, scale: 1.0, opacity: 0.95, order: 1))
-                  rotor.addChildNode(GalaxyScene.layer(image: tex.brown, additive: true, y: 1.0, rot: 0.05, scale: 0.97, opacity: 0.45, order: 1))
-                  rotor.addChildNode(GalaxyScene.layer(image: tex.brown, additive: true, y: -0.6, rot: -0.05, scale: 0.97, opacity: 0.45, order: 1))
+                  rotor.addChildNode(GalaxyScene.layer(image: tex.brown, additive: true, y: 0.3, rot: 0.0, scale: 1.0, opacity: 0.9, order: 1))
+                  rotor.addChildNode(GalaxyScene.layer(image: tex.brown, additive: true, y: 1.0, rot: 0.05, scale: 0.97, opacity: 0.35, order: 1))
+                  rotor.addChildNode(GalaxyScene.layer(image: tex.brown, additive: true, y: -0.6, rot: -0.05, scale: 0.97, opacity: 0.35, order: 1))
 
                   // Слой 3: тёмные пылевые полосы
                   rotor.addChildNode(GalaxyScene.layer(image: tex.dust, additive: false, y: 0.2, rot: 0.0, scale: 1.0, opacity: 1.0, order: 2))
@@ -494,7 +496,7 @@ jobs:
 
               private static func layer(image: UIImage, additive: Bool, y: Float, rot: Float,
                                         scale: Float, opacity: CGFloat, order: Int) -> SCNNode {
-                  let plane = SCNPlane(width: 100, height: 100)
+                  let plane = SCNPlane(width: CGFloat(GalaxyConfig.planeSize), height: CGFloat(GalaxyConfig.planeSize))
                   let m = SCNMaterial()
                   m.lightingModel = .constant
                   m.diffuse.contents = image
@@ -515,12 +517,14 @@ jobs:
                   return holder
               }
 
-              // Три текстуры диска: синяя дымка, коричневая туманность, пылевые полосы (параллельный расчёт)
+              // Три текстуры диска: синяя дымка, коричневая туманность, пылевые нити (параллельный расчёт).
+              // Круглой границы нет: край у каждого направления свой, рукава заканчиваются на разном расстоянии.
               static func makeTextures(size: Int) -> GalaxyTextures {
-                  let extent: Float = 100
+                  let extent: Float = GalaxyConfig.planeSize
                   let bar = GalaxyConfig.barAngle
                   let tanP = GalaxyConfig.pitchTan
                   let rIn = GalaxyConfig.armStart
+                  let armOuter = GalaxyConfig.armOuter
                   let ca = cosf(bar)
                   let sa = sinf(bar)
                   let twoPi = 2 * Float.pi
@@ -539,16 +543,23 @@ jobs:
                                   let zz = ((Float(j) + 0.5) / Float(size) - 0.5) * extent
                                   for i in 0..<size {
                                       let xx = ((Float(i) + 0.5) / Float(size) - 0.5) * extent
+                                      let th0 = atan2f(zz, xx)
+                                      let r0 = sqrtf(xx * xx + zz * zz)
 
-                                      // лёгкое искривление координат — рукава «клубятся», как туман
-                                      let n1 = fb(xx * 0.07 + 1.3, zz * 0.07 + 4.1, 0.5, 3)
-                                      let n2 = fb(xx * 0.07 + 9.2, zz * 0.07 + 2.7, 1.5, 3)
-                                      let xw = xx + 7 * (n1 - 0.5)
-                                      let zw = zz + 7 * (n2 - 0.5)
+                                      // искривление координат — рукава «клубятся», как туман
+                                      let n1 = fb(xx * 0.06 + 1.3, zz * 0.06 + 4.1, 0.5, 3)
+                                      let n2 = fb(xx * 0.06 + 9.2, zz * 0.06 + 2.7, 1.5, 3)
+                                      let xw = xx + 9 * (n1 - 0.5)
+                                      let zw = zz + 9 * (n2 - 0.5)
                                       let r = sqrtf(xw * xw + zw * zw)
                                       let th = atan2f(zw, xw)
-                                      let r0 = sqrtf(xx * xx + zz * zz)
-                                      let edge = 1 - smooth(38, 50, r0)
+
+                                      // неровный мягкий край: расстояние зависит от направления
+                                      let ang = fb(cosf(th0) * 1.2 + 7, sinf(th0) * 1.2 + 3, 0.5, 3)
+                                      let rEdge = 36 + 32 * ang
+                                      let edgeD = 1 - smooth(rEdge * 0.55, rEdge * 1.45, r0)
+                                      let border = 1 - smooth(56, 70, max(abs(xx), abs(zz)))
+                                      let edge = edgeD * border
 
                                       var arms: Float = 0
                                       var dust: Float = 0
@@ -558,15 +569,17 @@ jobs:
                                           var d = th - target
                                           d = d - twoPi * floorf((d + Float.pi) / twoPi)
                                           let dist = d * r
-                                          let sig = 4.0 + 0.1 * r
-                                          arms += w * expf(-dist * dist / (2 * sig * sig))
-                                          let dd = dist + 3.2
-                                          dust += w * expf(-dd * dd / 20.48)
+                                          let sig = 5.0 + 0.13 * r
+                                          let af = 1 - smooth(armOuter[k] * 0.78, armOuter[k] * 1.3, r)
+                                          arms += w * af * expf(-dist * dist / (2 * sig * sig))
+                                          let dd = dist + 3.6
+                                          dust += w * af * expf(-dd * dd / 15.68)
                                       }
                                       let fade = smooth(6, 12, r)
-                                      let armsI = arms * fade * (0.25 + 0.75 * expf(-r / 24)) * edge
-                                      let detail = fb(xx * 0.35, zz * 0.35, 2.5, 4)
-                                      let disk = expf(-r0 / 22) * edge
+                                      let armsI = arms * fade * (0.25 + 0.75 * expf(-r / 30)) * border
+                                      let detail = fb(xx * 0.3, zz * 0.3, 2.5, 4)
+                                      let mott = 0.65 + 0.7 * fb(xx * 0.12 + 3, zz * 0.12, 4.5, 4)
+                                      let disk = expf(-r0 / 24) * edge
 
                                       let bx = xx * ca + zz * sa
                                       let bz = -xx * sa + zz * ca
@@ -576,43 +589,44 @@ jobs:
                                       let bulge: Float = expf(-r0 * r0 / 18.0)
                                       let warm = barI + bulge
 
-                                      let hiiN = smooth(0.58, 0.72, fb(xx * 0.6 + 5, zz * 0.6, 3.5, 3))
-                                      let hii = armsI * hiiN * 0.8
-                                      let deep = disk * 0.9 + armsI * 0.6
-                                      let armB = armsI * (0.35 + 0.9 * detail) * 0.5
+                                      let hiiN = smooth(0.6, 0.74, fb(xx * 0.5 + 5, zz * 0.5, 3.5, 3))
+                                      let hii = armsI * hiiN * 0.6
+                                      let deep = (disk * 0.9 + armsI * 0.7) * mott
+                                      let armB = armsI * (0.35 + 0.9 * detail) * 0.4 * mott
 
-                                      var cr: Float = 0.04 * deep + 0.25 * armB + 1.0 * warm + 1.0 * hii
-                                      var cg: Float = 0.10 * deep + 0.42 * armB + 0.78 * warm + 0.35 * hii
-                                      var cb: Float = 0.42 * deep + 1.0 * armB + 0.45 * warm + 0.5 * hii
-                                      cr = (1 - expf(-cr * 1.4)) * 0.9
-                                      cg = (1 - expf(-cg * 1.4)) * 0.9
-                                      cb = (1 - expf(-cb * 1.4)) * 0.9
+                                      var cr: Float = 0.05 * deep + 0.22 * armB + 0.9 * warm + 1.0 * hii
+                                      var cg: Float = 0.12 * deep + 0.40 * armB + 0.70 * warm + 0.35 * hii
+                                      var cb: Float = 0.55 * deep + 1.0 * armB + 0.40 * warm + 0.5 * hii
+                                      cr = (1 - expf(-cr * 1.5)) * 0.66
+                                      cg = (1 - expf(-cg * 1.5)) * 0.66
+                                      cb = (1 - expf(-cb * 1.5)) * 0.66
 
-                                      // коричневая туманность
-                                      let rhoBase = fb(xx * 0.1 + 20, zz * 0.1, 5.5, 5)
+                                      // коричневая туманность внутри галактики
+                                      let rhoBase = fb(xx * 0.09 + 20, zz * 0.09, 5.5, 5)
                                       let rho = rhoBase * rhoBase * 3.6
-                                      let bAmount = min(1.2, max(0, rho * (0.30 * disk + armsI * 0.95) * edge))
-                                      let br = 1 - expf(-0.62 * bAmount * 1.4)
-                                      let bg = 1 - expf(-0.34 * bAmount * 1.4)
-                                      let bb = 1 - expf(-0.14 * bAmount * 1.4)
+                                      let bAmount = min(1.3, max(0, rho * (0.30 * disk + armsI * 0.95) * edge))
+                                      let br = (1 - expf(-0.62 * bAmount * 1.4)) * 0.55
+                                      let bg = (1 - expf(-0.34 * bAmount * 1.4)) * 0.55
+                                      let bb = (1 - expf(-0.14 * bAmount * 1.4)) * 0.55
 
-                                      // пыль
-                                      let patch = min(1, max(0, (fb(xx * 0.3, zz * 0.3, 7.5, 5) - 0.38) * 3.5))
-                                      let da = min(0.55, max(0, dust * fade * edge * patch * 0.75))
+                                      // пылевые нити (коричневатые, полупрозрачные)
+                                      let rid = 1 - abs(2 * fb(xx * 0.45 + 11, zz * 0.45, 6.5, 5) - 1)
+                                      let patch = min(1, max(0, (fb(xx * 0.25, zz * 0.25, 7.5, 5) - 0.36) * 3.5))
+                                      let da = min(0.4, max(0, dust * fade * border * (0.3 + 0.5 * rid) * patch * 0.6))
 
                                       let o = (j * size + i) * 4
                                       gBase[o] = ImageUtil.byte(cr)
                                       gBase[o + 1] = ImageUtil.byte(cg)
                                       gBase[o + 2] = ImageUtil.byte(cb)
                                       gBase[o + 3] = 255
-                                      bBase[o] = ImageUtil.byte(br * 0.9)
-                                      bBase[o + 1] = ImageUtil.byte(bg * 0.9)
-                                      bBase[o + 2] = ImageUtil.byte(bb * 0.9)
+                                      bBase[o] = ImageUtil.byte(br)
+                                      bBase[o + 1] = ImageUtil.byte(bg)
+                                      bBase[o + 2] = ImageUtil.byte(bb)
                                       bBase[o + 3] = 255
-                                      dBase[o] = 0
-                                      dBase[o + 1] = 0
-                                      dBase[o + 2] = 0
-                                      dBase[o + 3] = ImageUtil.byte(da)
+                                      dBase[o] = ImageUtil.byte(0.10 * 0.4 * da)
+                                      dBase[o + 1] = ImageUtil.byte(0.045 * 0.4 * da)
+                                      dBase[o + 2] = ImageUtil.byte(0.02 * 0.4 * da)
+                                      dBase[o + 3] = ImageUtil.byte(0.8 * da)
                                   }
                               }
                           }
@@ -637,11 +651,11 @@ jobs:
                   let bar = GalaxyConfig.barAngle
                   let tanP = GalaxyConfig.pitchTan
                   let rIn = GalaxyConfig.armStart
-                  let rOut: Float = 48
+                  let rOut: Float = 70
                   let cb = cosf(bar)
                   let sb = sinf(bar)
-                  let armSpan: Float = 1 - expf(-(rOut - rIn) / 14)
-                  let diskSpan: Float = 1 - expf(-rOut / 18)
+                  let armSpan: Float = 1 - expf(-(rOut - rIn) / 16)
+                  let diskSpan: Float = 1 - expf(-rOut / 22)
 
                   for _ in 0..<count {
                       let t = rng.uniform()
@@ -664,7 +678,11 @@ jobs:
                           var k = 3
                           if pick < 0.32 { k = 0 } else if pick < 0.64 { k = 2 } else if pick < 0.82 { k = 1 }
                           let u = rng.uniform()
-                          let r = rIn - 14 * logf(1 - u * armSpan)
+                          let r = rIn - 16 * logf(1 - u * armSpan)
+                          // каждый рукав кончается на своём расстоянии, без ровной границы
+                          let ao = GalaxyConfig.armOuter[k]
+                          let keep = 1 - smooth(ao * 0.78, ao * 1.3, r)
+                          if rng.uniform() > keep { continue }
                           let base = bar + Float(k) * (Float.pi / 2)
                           let spiral = logf(r / rIn) / tanP
                           let scatter = rng.gauss() * (2.6 + 0.07 * r) / r
@@ -674,14 +692,17 @@ jobs:
                               c = SIMD3<Float>(1.0, 0.45, 0.60)
                               b = 0.9
                           } else {
-                              c = SIMD3<Float>(0.60 + 0.10 * rng.uniform(), 0.73 + 0.10 * rng.uniform(), 1.0)
+                              c = SIMD3<Float>(0.52 + 0.10 * rng.uniform(), 0.76 + 0.12 * rng.uniform(), 1.0)
                               let q = rng.uniform()
-                              b = 0.22 + 0.36 * q * q
+                              b = 0.20 + 0.34 * q * q
                           }
                       } else {
                           let u = rng.uniform()
-                          let r = -18 * logf(1 - u * diskSpan)
+                          let r = -22 * logf(1 - u * diskSpan)
                           let th = rng.uniform() * 2 * Float.pi
+                          // неровный край диска: у каждого направления своё расстояние
+                          let edgeR = 42 + 12 * sinf(2 * th + 0.7) + 8 * sinf(3 * th + 2.1)
+                          if rng.uniform() > expf(-powf(r / edgeR, 4)) { continue }
                           p = SIMD3<Float>(r * cosf(th), rng.gauss() * 0.4, r * sinf(th))
                           c = SIMD3<Float>(0.72, 0.80, 1.0)
                           b = 0.12 + 0.22 * rng.uniform()
@@ -693,7 +714,7 @@ jobs:
                           bcol.append(SIMD4<Float>(c.x, c.y, c.z, 1))
                       }
                       pos.append(p)
-                      col.append(SIMD4<Float>(c.x * b, c.y * b, c.z * b, 1))
+                      col.append(SIMD4<Float>(c.x * b * 0.8, c.y * b * 0.8, c.z * b * 0.8, 1))
                   }
 
                   // гало: редкие старые жёлтые звёзды вокруг
@@ -1517,12 +1538,20 @@ jobs:
                   cam.saturation = 1.08
                   cameraNode.camera = cam
                   cameraNode.addChildNode(starfield)
+                  // свет идёт от камеры: планеты освещены равномерно, Солнце на них не светит
+                  let headNode = SCNNode()
+                  let head = SCNLight()
+                  head.type = .omni
+                  head.intensity = 900
+                  head.color = UIColor.white
+                  headNode.light = head
+                  cameraNode.addChildNode(headNode)
                   scene.rootNode.addChildNode(cameraNode)
 
                   let ambientNode = SCNNode()
                   let ambient = SCNLight()
                   ambient.type = .ambient
-                  ambient.intensity = 55
+                  ambient.intensity = 140
                   ambient.color = UIColor.white
                   ambientNode.light = ambient
                   scene.rootNode.addChildNode(ambientNode)
@@ -1621,7 +1650,7 @@ jobs:
                               am.isDoubleSided = false
                               am.shaderModifiers = [.fragment: Shaders.atmosphere]
                               am.setValue(SCNVector4(a.x, a.y, a.z, a.w), forKey: "atmoColor")
-                              am.setValue(SCNVector4(1, 0, 0, 0), forKey: "sunDirView")
+                              am.setValue(SCNVector4(0, 0, 1, 0), forKey: "sunDirView")
                               shell.materials = [am]
                               let shellNode = SCNNode(geometry: shell)
                               shellNode.renderingOrder = 20
@@ -1631,13 +1660,6 @@ jobs:
                       }
 
                       if i == 0 {
-                          let lightNode = SCNNode()
-                          let light = SCNLight()
-                          light.type = .omni
-                          light.intensity = 1000
-                          light.color = UIColor.white
-                          lightNode.light = light
-                          pivot.addChildNode(lightNode)
                           pivot.addChildNode(sunGlow)
                           pivot.addChildNode(sunGlow2)
                           pivot.addChildNode(sunRays)
@@ -1803,19 +1825,6 @@ jobs:
                           }
                       }
 
-                      // направление на Солнце в системе камеры (для свечения атмосфер)
-                      if let am = atmoMaterials[i] {
-                          let toSun = simd_normalize(-positions[i])
-                          let f = simd_normalize(-camPos)
-                          var right = simd_cross(f, V3(0, 1, 0))
-                          if simd_length(right) < 1e-6 { right = V3(1, 0, 0) }
-                          right = simd_normalize(right)
-                          let up = simd_cross(right, f)
-                          let vx = simd_dot(toSun, right)
-                          let vy = simd_dot(toSun, up)
-                          let vz = -simd_dot(toSun, f)
-                          am.setValue(SCNVector4(Float(vx), Float(vy), Float(vz), 0), forKey: "sunDirView")
-                      }
                   }
 
                   let sunRel = positions[0] - center
