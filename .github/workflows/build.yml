@@ -13,7 +13,7 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Create project and source files
+      - name: Create project, source and icon
         run: |
           mkdir -p SpaceRender
           cat > project.yml <<'PROJ'
@@ -34,6 +34,7 @@ jobs:
                   CFBundleDisplayName: Space Render
                   UILaunchScreen: {}
                   UIRequiresFullScreen: true
+                  NSPhotoLibraryAddUsageDescription: Сохранение снимков из Space Render в Фото
                   UISupportedInterfaceOrientations:
                     - UIInterfaceOrientationPortrait
                     - UIInterfaceOrientationLandscapeLeft
@@ -43,10 +44,75 @@ jobs:
                   PRODUCT_BUNDLE_IDENTIFIER: com.spacerender.app
                   SWIFT_VERSION: "5.0"
                   TARGETED_DEVICE_FAMILY: "1,2"
+                  ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
                   CODE_SIGNING_ALLOWED: "NO"
                   CODE_SIGNING_REQUIRED: "NO"
                   CODE_SIGN_IDENTITY: ""
           PROJ
+          cat > icon.py <<'PYICON'
+          import math, zlib, struct, random
+          N = 1024
+          random.seed(7)
+          stars = {}
+          for _ in range(260):
+              stars[(random.randrange(N), random.randrange(N))] = random.random()
+          def png(path, w, h, rows):
+              raw = b''.join(b'\x00' + bytes(r) for r in rows)
+              def chunk(t, d):
+                  c = struct.pack('>I', len(d)) + t + d
+                  return c + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+              open(path, 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
+          def clamp(v): return 0 if v < 0 else (1 if v > 1 else v)
+          rows = []
+          for j in range(N):
+              row = []
+              y = j - N / 2 + 0.5
+              for i in range(N):
+                  x = i - N / 2 + 0.5
+                  rr = math.sqrt(x * x + y * y)
+                  r = g = b = 0.0
+                  s = stars.get((i, j))
+                  if s is not None and rr > 330:
+                      r = g = b = 0.35 + 0.65 * s
+                  # мягкое свечение вокруг
+                  gl = math.exp(-max(0.0, rr - 170) / 150.0) * 0.16
+                  r += gl * 1.0; g += gl * 0.5; b += gl * 0.15
+                  # линзированное кольцо
+                  ang = math.atan2(y, x)
+                  dop = 0.55 + 0.45 * math.cos(ang - 2.9)
+                  ring = math.exp(-((rr - 205) / 16.0) ** 2) * (0.5 + 0.9 * dop)
+                  r += ring * 1.0; g += ring * 0.72; b += ring * 0.42
+                  # диск (эллипс)
+                  rho = math.sqrt(x * x + (y / 0.2) ** 2)
+                  diskv = 0.0
+                  if 235 < rho < 520:
+                      t = (rho - 235) / 285.0
+                      diskv = (1 - t) ** 1.6 * (0.35 + 0.65 * clamp(0.5 - 0.5 * x / rho)) * (1 - math.exp(-(rho - 235) / 12.0))
+                      diskv *= 1.4
+                  front = y > 0
+                  if rr < 150:
+                      if front and diskv > 0:
+                          pass
+                      else:
+                          r = g = b = 0.0
+                          diskv = 0.0
+                  elif (not front) and abs(y) < 60 and rr < 150:
+                      diskv = 0.0
+                  if diskv > 0:
+                      hot = clamp(1 - (rho - 235) / 200.0)
+                      r += diskv * (1.0)
+                      g += diskv * (0.45 + 0.45 * hot)
+                      b += diskv * (0.12 + 0.6 * hot * hot)
+                  row += [int(255 * (1 - math.exp(-r * 1.6))) if r > 0 else 0,
+                          int(255 * (1 - math.exp(-g * 1.6))) if g > 0 else 0,
+                          int(255 * (1 - math.exp(-b * 1.6))) if b > 0 else 0]
+              rows.append(row)
+          import os
+          os.makedirs('SpaceRender/Assets.xcassets/AppIcon.appiconset', exist_ok=True)
+          png('SpaceRender/Assets.xcassets/AppIcon.appiconset/icon.png', N, N, rows)
+          open('SpaceRender/Assets.xcassets/Contents.json', 'w').write('{"info":{"author":"xcode","version":1}}')
+          open('SpaceRender/Assets.xcassets/AppIcon.appiconset/Contents.json', 'w').write('{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}')
+          PYICON
           cat > SpaceRender/SpaceRender.swift <<'SWIFTSRC'
           import SwiftUI
           import SceneKit
@@ -54,10 +120,9 @@ jobs:
           import simd
 
           // MARK: ===== Common =====
-
           typealias V3 = SIMD3<Double>
 
-          // Детерминированный генератор случайных чисел: галактика всегда выглядит одинаково
+          // Детерминированный генератор случайных чисел: вселенная всегда выглядит одинаково
           struct SplitMix64: RandomNumberGenerator {
               var state: UInt64
               init(seed: UInt64) { state = seed }
@@ -123,9 +188,60 @@ jobs:
                   }
                   return sum
               }
+
+              // Кратеры: отрицательные значения — чаши, положительные — валы
+              static func craters(_ x: Double, _ y: Double, _ z: Double, _ freq: Double) -> Double {
+                  let px = x * freq, py = y * freq, pz = z * freq
+                  let xi = Int(floor(px)), yi = Int(floor(py)), zi = Int(floor(pz))
+                  var h = 0.0
+                  for dx in -1...1 {
+                      for dy in -1...1 {
+                          for dz in -1...1 {
+                              let cx = xi + dx, cy = yi + dy, cz = zi + dz
+                              if hash(cx + 5, cy + 5, cz + 5) > 0.55 { continue }
+                              let ox = hash(cx, cy, cz)
+                              let oy = hash(cx + 31, cy, cz)
+                              let oz = hash(cx, cy + 31, cz + 7)
+                              let sz = hash(cx, cy + 11, cz + 23)
+                              let ex = px - (Double(cx) + ox)
+                              let ey = py - (Double(cy) + oy)
+                              let ez = pz - (Double(cz) + oz)
+                              let rad = 0.12 + 0.30 * sz * sz
+                              let d = (ex * ex + ey * ey + ez * ez).squareRoot() / rad
+                              if d < 1 {
+                                  h -= (1 - d * d) * 0.55 * (0.5 + sz)
+                              } else if d < 1.3 {
+                                  h += (1.3 - d) * 0.45 * (0.5 + sz)
+                              }
+                          }
+                      }
+                  }
+                  return h
+              }
           }
 
-          // Облако точек (звёзды)
+          enum ImageUtil {
+              static func make(pixels: [UInt8], width: Int, height: Int, alpha: Bool) -> UIImage {
+                  let provider = CGDataProvider(data: Data(pixels) as CFData)!
+                  let info: CGImageAlphaInfo = alpha ? .premultipliedLast : .noneSkipLast
+                  let cg = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                   bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGBitmapInfo(rawValue: info.rawValue),
+                                   provider: provider, decode: nil, shouldInterpolate: true,
+                                   intent: .defaultIntent)!
+                  return UIImage(cgImage: cg)
+              }
+
+              static func byte(_ v: Double) -> UInt8 {
+                  return UInt8(max(0, min(255, v * 255)))
+              }
+
+              static func byte(_ v: Float) -> UInt8 {
+                  return UInt8(max(0, min(255, v * 255)))
+              }
+          }
+
+          // Облако точек (звёзды, пояса, облако Оорта)
           enum PointCloud {
               static func node(positions: [SIMD3<Float>], colors: [SIMD4<Float>],
                                pointSize: CGFloat, minRadius: CGFloat, maxRadius: CGFloat) -> SCNNode {
@@ -162,7 +278,22 @@ jobs:
               }
           }
 
-          // Спрайты: кольцо-метка и свечение
+          // Шейдер атмосферы: свечение по краю диска планеты, зависит от направления на Солнце
+          enum Shaders {
+              static let atmosphere = """
+              #pragma arguments
+              float4 atmoColor;
+              float4 sunDirView;
+              #pragma body
+              float3 n = normalize(_surface.normal);
+              float3 v = normalize(_surface.view);
+              float rim = pow(1.0 - saturate(dot(n, v)), 2.2);
+              float lit = saturate(dot(n, normalize(sunDirView.xyz)) * 0.9 + 0.35);
+              _output.color = float4(atmoColor.rgb * (rim * lit * atmoColor.a), 1.0);
+              """
+          }
+
+          // Спрайты: кольцо-метка, свечение, лучи
           enum Sprites {
               static func ring(color: UIColor) -> UIImage {
                   let size: CGFloat = 64
@@ -176,7 +307,7 @@ jobs:
               }
 
               static func glow(r: CGFloat, g: CGFloat, b: CGFloat) -> UIImage {
-                  let size: CGFloat = 256
+                  let size: CGFloat = 512
                   let format = UIGraphicsImageRendererFormat()
                   format.opaque = true
                   format.scale = 1
@@ -187,16 +318,44 @@ jobs:
                       c.fill(CGRect(x: 0, y: 0, width: size, height: size))
                       let colors = [
                           UIColor(red: r, green: g, blue: b, alpha: 1).cgColor,
-                          UIColor(red: r * 0.35, green: g * 0.35, blue: b * 0.35, alpha: 1).cgColor,
+                          UIColor(red: r * 0.45, green: g * 0.45, blue: b * 0.45, alpha: 1).cgColor,
+                          UIColor(red: r * 0.12, green: g * 0.12, blue: b * 0.12, alpha: 1).cgColor,
                           UIColor(red: 0, green: 0, blue: 0, alpha: 1).cgColor
                       ] as CFArray
-                      let locations: [CGFloat] = [0, 0.18, 1]
+                      let locations: [CGFloat] = [0, 0.10, 0.35, 1]
                       if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: locations) {
                           let mid = CGPoint(x: size / 2, y: size / 2)
                           c.drawRadialGradient(gradient, startCenter: mid, startRadius: 0,
                                                endCenter: mid, endRadius: size / 2, options: [])
                       }
                   }
+              }
+
+              // Лучи вокруг Солнца
+              static func rays(r: Double, g: Double, b: Double) -> UIImage {
+                  let n = 512
+                  var px = [UInt8](repeating: 255, count: n * n * 4)
+                  for j in 0..<n {
+                      for i in 0..<n {
+                          let x = (Double(i) + 0.5) / Double(n) * 2 - 1
+                          let y = (Double(j) + 0.5) / Double(n) * 2 - 1
+                          let rad = (x * x + y * y).squareRoot()
+                          var v = 0.0
+                          if rad < 1 {
+                              let th = atan2(y, x)
+                              let s = Noise.fbm(cos(th) * 5 + 5, sin(th) * 5 + 5, 0.5, 4)
+                              let spikes = pow(max(0, s * 2.2 - 0.75), 2.0)
+                              let edgeFade = 1 - min(1, max(0, (rad - 0.8) / 0.2))
+                              v = spikes * exp(-rad * 3.5) * edgeFade * 1.8 + exp(-rad * 14) * 0.4
+                          }
+                          let o = (j * n + i) * 4
+                          px[o] = ImageUtil.byte(v * r)
+                          px[o + 1] = ImageUtil.byte(v * g)
+                          px[o + 2] = ImageUtil.byte(v * b)
+                          px[o + 3] = 255
+                      }
+                  }
+                  return ImageUtil.make(pixels: px, width: n, height: n, alpha: false)
               }
 
               static func markerNode(color: UIColor) -> SCNNode {
@@ -228,10 +387,27 @@ jobs:
                   node.renderingOrder = 50
                   return node
               }
+
+              // outer — смотрит на камеру и масштабируется; spinner — вращается
+              static func raysNode(r: Double, g: Double, b: Double) -> (outer: SCNNode, spinner: SCNNode) {
+                  let plane = SCNPlane(width: 1, height: 1)
+                  let m = SCNMaterial()
+                  m.lightingModel = .constant
+                  m.diffuse.contents = rays(r: r, g: g, b: b)
+                  m.blendMode = .add
+                  m.isDoubleSided = true
+                  m.writesToDepthBuffer = false
+                  plane.materials = [m]
+                  let spinner = SCNNode(geometry: plane)
+                  spinner.renderingOrder = 51
+                  let outer = SCNNode()
+                  outer.addChildNode(spinner)
+                  outer.constraints = [SCNBillboardConstraint()]
+                  return (outer, spinner)
+              }
           }
 
           // MARK: ===== Galaxy =====
-
           // Единицы в сцене галактики: 1 = 1000 световых лет
           enum GalaxyConfig {
               static let radius: Float = 50                    // диаметр Млечного Пути ~100 000 св. лет
@@ -241,9 +417,16 @@ jobs:
               static let armStart: Float = 10                  // рукава начинаются у концов перемычки
           }
 
+          struct GalaxyTextures {
+              let glow: UIImage
+              let brown: UIImage
+              let dust: UIImage
+          }
+
           final class GalaxyScene {
               let scene = SCNScene()
               let world = SCNNode()
+              let rotor = SCNNode()          // вращается вся галактика
               let cameraNode = SCNNode()
               let centerAnchor = SCNNode()
               let sunAnchor = SCNNode()
@@ -253,20 +436,50 @@ jobs:
                   sunMarker = Sprites.markerNode(color: UIColor(red: 1.0, green: 0.85, blue: 0.3, alpha: 1))
                   scene.background.contents = UIColor.black
                   scene.rootNode.addChildNode(world)
+                  world.addChildNode(rotor)
 
                   let cam = SCNCamera()
                   cam.fieldOfView = 55
                   cam.zNear = 0.1
                   cam.zFar = 5000
+                  cam.wantsHDR = true
+                  cam.bloomIntensity = 0.85
+                  cam.bloomThreshold = 0.55
+                  cam.bloomBlurRadius = 14
+                  cam.vignettingIntensity = 0.45
+                  cam.vignettingPower = 1.0
+                  cam.saturation = 1.1
                   cameraNode.camera = cam
                   scene.rootNode.addChildNode(cameraNode)
 
-                  world.addChildNode(GalaxyScene.makeHaze())
-                  world.addChildNode(GalaxyScene.makeStars(count: 170000))
+                  let tex = GalaxyScene.makeTextures(size: 2048)
+
+                  // Слой 1: тёмно-синяя полупрозрачная дымка диска (три слоя для объёма)
+                  rotor.addChildNode(GalaxyScene.layer(image: tex.glow, additive: true, y: 0, rot: 0, scale: 1.0, opacity: 1.0, order: 0))
+                  rotor.addChildNode(GalaxyScene.layer(image: tex.glow, additive: true, y: 1.4, rot: 0.12, scale: 0.94, opacity: 0.45, order: 0))
+                  rotor.addChildNode(GalaxyScene.layer(image: tex.glow, additive: true, y: -1.4, rot: -0.15, scale: 0.90, opacity: 0.40, order: 0))
+
+                  // Слой 2: коричневая туманность внутри галактики
+                  rotor.addChildNode(GalaxyScene.layer(image: tex.brown, additive: true, y: 0.3, rot: 0.0, scale: 1.0, opacity: 0.95, order: 1))
+                  rotor.addChildNode(GalaxyScene.layer(image: tex.brown, additive: true, y: 1.0, rot: 0.05, scale: 0.97, opacity: 0.45, order: 1))
+                  rotor.addChildNode(GalaxyScene.layer(image: tex.brown, additive: true, y: -0.6, rot: -0.05, scale: 0.97, opacity: 0.45, order: 1))
+
+                  // Слой 3: тёмные пылевые полосы
+                  rotor.addChildNode(GalaxyScene.layer(image: tex.dust, additive: false, y: 0.2, rot: 0.0, scale: 1.0, opacity: 1.0, order: 2))
+                  rotor.addChildNode(GalaxyScene.layer(image: tex.dust, additive: false, y: -0.3, rot: 0.03, scale: 0.99, opacity: 0.7, order: 2))
+
+                  // Звёзды
+                  let stars = GalaxyScene.makeStars(count: 320000)
+                  stars.main.renderingOrder = 3
+                  stars.bright.renderingOrder = 4
+                  stars.halo.renderingOrder = 3
+                  rotor.addChildNode(stars.main)
+                  rotor.addChildNode(stars.bright)
+                  rotor.addChildNode(stars.halo)
 
                   sunAnchor.position = SCNVector3(GalaxyConfig.sunDistance, 0, 0)
                   sunAnchor.addChildNode(sunMarker)
-                  world.addChildNode(sunAnchor)
+                  rotor.addChildNode(sunAnchor)
                   world.addChildNode(centerAnchor)
               }
 
@@ -275,11 +488,149 @@ jobs:
                   return t * t * (3 - 2 * t)
               }
 
-              // Звёзды: балдж, перемычка, 4 спиральных рукава, диск
-              static func makeStars(count: Int) -> SCNNode {
+              private static func fb(_ x: Float, _ y: Float, _ z: Double, _ octaves: Int) -> Float {
+                  return Float(Noise.fbm(Double(x), Double(y), z, octaves))
+              }
+
+              private static func layer(image: UIImage, additive: Bool, y: Float, rot: Float,
+                                        scale: Float, opacity: CGFloat, order: Int) -> SCNNode {
+                  let plane = SCNPlane(width: 100, height: 100)
+                  let m = SCNMaterial()
+                  m.lightingModel = .constant
+                  m.diffuse.contents = image
+                  m.isDoubleSided = true
+                  m.writesToDepthBuffer = false
+                  m.readsFromDepthBuffer = false
+                  if additive { m.blendMode = .add }
+                  plane.materials = [m]
+                  let inner = SCNNode(geometry: plane)
+                  inner.eulerAngles.x = -Float.pi / 2
+                  inner.opacity = opacity
+                  inner.renderingOrder = order
+                  let holder = SCNNode()
+                  holder.addChildNode(inner)
+                  holder.position = SCNVector3(0, y, 0)
+                  holder.eulerAngles.y = rot
+                  holder.scale = SCNVector3(scale, 1, scale)
+                  return holder
+              }
+
+              // Три текстуры диска: синяя дымка, коричневая туманность, пылевые полосы (параллельный расчёт)
+              static func makeTextures(size: Int) -> GalaxyTextures {
+                  let extent: Float = 100
+                  let bar = GalaxyConfig.barAngle
+                  let tanP = GalaxyConfig.pitchTan
+                  let rIn = GalaxyConfig.armStart
+                  let ca = cosf(bar)
+                  let sa = sinf(bar)
+                  let twoPi = 2 * Float.pi
+
+                  var glowPx = [UInt8](repeating: 255, count: size * size * 4)
+                  var brownPx = [UInt8](repeating: 255, count: size * size * 4)
+                  var dustPx = [UInt8](repeating: 0, count: size * size * 4)
+
+                  glowPx.withUnsafeMutableBufferPointer { gp in
+                      brownPx.withUnsafeMutableBufferPointer { bp in
+                          dustPx.withUnsafeMutableBufferPointer { dp in
+                              let gBase = gp.baseAddress!
+                              let bBase = bp.baseAddress!
+                              let dBase = dp.baseAddress!
+                              DispatchQueue.concurrentPerform(iterations: size) { j in
+                                  let zz = ((Float(j) + 0.5) / Float(size) - 0.5) * extent
+                                  for i in 0..<size {
+                                      let xx = ((Float(i) + 0.5) / Float(size) - 0.5) * extent
+
+                                      // лёгкое искривление координат — рукава «клубятся», как туман
+                                      let n1 = fb(xx * 0.07 + 1.3, zz * 0.07 + 4.1, 0.5, 3)
+                                      let n2 = fb(xx * 0.07 + 9.2, zz * 0.07 + 2.7, 1.5, 3)
+                                      let xw = xx + 7 * (n1 - 0.5)
+                                      let zw = zz + 7 * (n2 - 0.5)
+                                      let r = sqrtf(xw * xw + zw * zw)
+                                      let th = atan2f(zw, xw)
+                                      let r0 = sqrtf(xx * xx + zz * zz)
+                                      let edge = 1 - smooth(38, 50, r0)
+
+                                      var arms: Float = 0
+                                      var dust: Float = 0
+                                      for k in 0..<4 {
+                                          let w: Float = (k == 0 || k == 2) ? 1.0 : 0.55
+                                          let target = bar + Float(k) * (Float.pi / 2) + logf(max(r, rIn) / rIn) / tanP
+                                          var d = th - target
+                                          d = d - twoPi * floorf((d + Float.pi) / twoPi)
+                                          let dist = d * r
+                                          let sig = 4.0 + 0.1 * r
+                                          arms += w * expf(-dist * dist / (2 * sig * sig))
+                                          let dd = dist + 3.2
+                                          dust += w * expf(-dd * dd / 20.48)
+                                      }
+                                      let fade = smooth(6, 12, r)
+                                      let armsI = arms * fade * (0.25 + 0.75 * expf(-r / 24)) * edge
+                                      let detail = fb(xx * 0.35, zz * 0.35, 2.5, 4)
+                                      let disk = expf(-r0 / 22) * edge
+
+                                      let bx = xx * ca + zz * sa
+                                      let bz = -xx * sa + zz * ca
+                                      let barA: Float = bx * bx / 84.5
+                                      let barB: Float = bz * bz / 11.52
+                                      let barI: Float = expf(-(barA + barB))
+                                      let bulge: Float = expf(-r0 * r0 / 18.0)
+                                      let warm = barI + bulge
+
+                                      let hiiN = smooth(0.58, 0.72, fb(xx * 0.6 + 5, zz * 0.6, 3.5, 3))
+                                      let hii = armsI * hiiN * 0.8
+                                      let deep = disk * 0.9 + armsI * 0.6
+                                      let armB = armsI * (0.35 + 0.9 * detail) * 0.5
+
+                                      var cr: Float = 0.04 * deep + 0.25 * armB + 1.0 * warm + 1.0 * hii
+                                      var cg: Float = 0.10 * deep + 0.42 * armB + 0.78 * warm + 0.35 * hii
+                                      var cb: Float = 0.42 * deep + 1.0 * armB + 0.45 * warm + 0.5 * hii
+                                      cr = (1 - expf(-cr * 1.4)) * 0.9
+                                      cg = (1 - expf(-cg * 1.4)) * 0.9
+                                      cb = (1 - expf(-cb * 1.4)) * 0.9
+
+                                      // коричневая туманность
+                                      let rhoBase = fb(xx * 0.1 + 20, zz * 0.1, 5.5, 5)
+                                      let rho = rhoBase * rhoBase * 3.6
+                                      let bAmount = min(1.2, max(0, rho * (0.30 * disk + armsI * 0.95) * edge))
+                                      let br = 1 - expf(-0.62 * bAmount * 1.4)
+                                      let bg = 1 - expf(-0.34 * bAmount * 1.4)
+                                      let bb = 1 - expf(-0.14 * bAmount * 1.4)
+
+                                      // пыль
+                                      let patch = min(1, max(0, (fb(xx * 0.3, zz * 0.3, 7.5, 5) - 0.38) * 3.5))
+                                      let da = min(0.55, max(0, dust * fade * edge * patch * 0.75))
+
+                                      let o = (j * size + i) * 4
+                                      gBase[o] = ImageUtil.byte(cr)
+                                      gBase[o + 1] = ImageUtil.byte(cg)
+                                      gBase[o + 2] = ImageUtil.byte(cb)
+                                      gBase[o + 3] = 255
+                                      bBase[o] = ImageUtil.byte(br * 0.9)
+                                      bBase[o + 1] = ImageUtil.byte(bg * 0.9)
+                                      bBase[o + 2] = ImageUtil.byte(bb * 0.9)
+                                      bBase[o + 3] = 255
+                                      dBase[o] = 0
+                                      dBase[o + 1] = 0
+                                      dBase[o + 2] = 0
+                                      dBase[o + 3] = ImageUtil.byte(da)
+                                  }
+                              }
+                          }
+                      }
+                  }
+                  return GalaxyTextures(
+                      glow: ImageUtil.make(pixels: glowPx, width: size, height: size, alpha: false),
+                      brown: ImageUtil.make(pixels: brownPx, width: size, height: size, alpha: false),
+                      dust: ImageUtil.make(pixels: dustPx, width: size, height: size, alpha: true))
+              }
+
+              // Звёзды: балдж, перемычка, 4 спиральных рукава, диск, гало, яркие звёзды
+              static func makeStars(count: Int) -> (main: SCNNode, bright: SCNNode, halo: SCNNode) {
                   var rng = SplitMix64(seed: 28112026)
                   var pos = [SIMD3<Float>]()
                   var col = [SIMD4<Float>]()
+                  var bpos = [SIMD3<Float>]()
+                  var bcol = [SIMD4<Float>]()
                   pos.reserveCapacity(count)
                   col.reserveCapacity(count)
 
@@ -299,19 +650,16 @@ jobs:
                       var b: Float = 1
 
                       if t < 0.12 {
-                          // балдж (жёлтое ядро)
                           p = SIMD3<Float>(rng.gauss() * 3.6, rng.gauss() * 2.6, rng.gauss() * 3.6)
                           c = SIMD3<Float>(1.0, 0.80 + 0.10 * rng.uniform(), 0.50 + 0.15 * rng.uniform())
                           b = 0.35 + 0.5 * rng.uniform()
                       } else if t < 0.20 {
-                          // перемычка
                           let bx = rng.gauss() * 5.0
                           let bz = rng.gauss() * 1.6
                           p = SIMD3<Float>(bx * cb - bz * sb, rng.gauss() * 0.9, bx * sb + bz * cb)
                           c = SIMD3<Float>(1.0, 0.78 + 0.10 * rng.uniform(), 0.45 + 0.15 * rng.uniform())
                           b = 0.30 + 0.40 * rng.uniform()
                       } else if t < 0.62 {
-                          // спиральные рукава (логарифмическая спираль)
                           let pick = rng.uniform()
                           var k = 3
                           if pick < 0.32 { k = 0 } else if pick < 0.64 { k = 2 } else if pick < 0.82 { k = 1 }
@@ -323,116 +671,52 @@ jobs:
                           let th = base + spiral + scatter
                           p = SIMD3<Float>(r * cosf(th), rng.gauss() * (0.25 + 0.012 * r), r * sinf(th))
                           if rng.uniform() < 0.035 {
-                              // розовые области звездообразования
                               c = SIMD3<Float>(1.0, 0.45, 0.60)
                               b = 0.9
                           } else {
                               c = SIMD3<Float>(0.60 + 0.10 * rng.uniform(), 0.73 + 0.10 * rng.uniform(), 1.0)
                               let q = rng.uniform()
-                              b = 0.25 + 0.40 * q * q
+                              b = 0.22 + 0.36 * q * q
                           }
                       } else {
-                          // диск
                           let u = rng.uniform()
                           let r = -18 * logf(1 - u * diskSpan)
                           let th = rng.uniform() * 2 * Float.pi
                           p = SIMD3<Float>(r * cosf(th), rng.gauss() * 0.4, r * sinf(th))
                           c = SIMD3<Float>(0.72, 0.80, 1.0)
-                          b = 0.15 + 0.25 * rng.uniform()
+                          b = 0.12 + 0.22 * rng.uniform()
+                      }
+
+                      if rng.uniform() < 0.012 {
+                          // редкие яркие звёзды — отдельным слоем, крупнее
+                          bpos.append(p)
+                          bcol.append(SIMD4<Float>(c.x, c.y, c.z, 1))
                       }
                       pos.append(p)
                       col.append(SIMD4<Float>(c.x * b, c.y * b, c.z * b, 1))
                   }
-                  return PointCloud.node(positions: pos, colors: col, pointSize: 0.08, minRadius: 0.8, maxRadius: 2.4)
-              }
 
-              // Туманная дымка диска: рукава, перемычка, ядро (плоская текстура)
-              static func makeHaze() -> SCNNode {
-                  let size = 1024
-                  let extent: Float = 100
-                  let bar = GalaxyConfig.barAngle
-                  let tanP = GalaxyConfig.pitchTan
-                  let rIn = GalaxyConfig.armStart
-                  let ca = cosf(bar)
-                  let sa = sinf(bar)
-                  let twoPi = 2 * Float.pi
-
-                  var pixels = [UInt8](repeating: 255, count: size * size * 4)
-                  pixels.withUnsafeMutableBufferPointer { buf in
-                      for j in 0..<size {
-                          let zz = ((Float(j) + 0.5) / Float(size) - 0.5) * extent
-                          for i in 0..<size {
-                              let xx = ((Float(i) + 0.5) / Float(size) - 0.5) * extent
-                              let r = sqrtf(xx * xx + zz * zz)
-                              let th = atan2f(zz, xx)
-                              let edge = 1 - smooth(40, 50, r)
-
-                              var arms: Float = 0
-                              for k in 0..<4 {
-                                  let w: Float = (k == 0 || k == 2) ? 1.0 : 0.55
-                                  let target = bar + Float(k) * (Float.pi / 2) + logf(max(r, rIn) / rIn) / tanP
-                                  var d = th - target
-                                  d = d - twoPi * floorf((d + Float.pi) / twoPi)
-                                  let dist = d * r
-                                  let sig = 3.4 + 0.09 * r
-                                  arms += w * expf(-dist * dist / (2 * sig * sig))
-                              }
-                              arms *= smooth(6, 12, r) * (0.25 + 0.75 * expf(-r / 22)) * edge
-
-                              let n1 = Float(Noise.value(Double(xx * 0.8), Double(zz * 0.8), 0.5))
-                              let n2 = Float(Noise.value(Double(xx * 2.2), Double(zz * 2.2), 1.5))
-                              let noise = 0.7 + 0.6 * (n1 * 0.65 + n2 * 0.35)
-
-                              let disk = expf(-r / 20) * edge
-                              let bx = xx * ca + zz * sa
-                              let bz = -xx * sa + zz * ca
-                              let barA: Float = bx * bx / 84.5
-                              let barB: Float = bz * bz / 11.52
-                              let barI: Float = expf(-(barA + barB))
-                              let bulge: Float = expf(-r * r / 18.0)
-
-                              let warm = barI + bulge
-                              let cool = arms * 0.5 * noise + disk * 0.34
-                              var cr = warm * 1.0 + cool * 0.55
-                              var cg = warm * 0.82 + cool * 0.70
-                              var cbl = warm * 0.50 + cool * 1.0
-                              cr = (1 - expf(-cr * 1.3)) * 0.9
-                              cg = (1 - expf(-cg * 1.3)) * 0.9
-                              cbl = (1 - expf(-cbl * 1.3)) * 0.9
-
-                              let o = (j * size + i) * 4
-                              buf[o] = UInt8(max(0, min(255, cr * 255)))
-                              buf[o + 1] = UInt8(max(0, min(255, cg * 255)))
-                              buf[o + 2] = UInt8(max(0, min(255, cbl * 255)))
-                              buf[o + 3] = 255
-                          }
-                      }
+                  // гало: редкие старые жёлтые звёзды вокруг
+                  var hpos = [SIMD3<Float>]()
+                  var hcol = [SIMD4<Float>]()
+                  for _ in 0..<14000 {
+                      var v = SIMD3<Float>(rng.gauss(), rng.gauss() * 0.8, rng.gauss())
+                      let len = max(0.001, sqrtf(v.x * v.x + v.y * v.y + v.z * v.z))
+                      let rad = 4 + 46 * rng.uniform() * rng.uniform()
+                      v = v / len * rad
+                      hpos.append(v)
+                      let b = 0.10 + 0.18 * rng.uniform()
+                      hcol.append(SIMD4<Float>(1.0 * b, 0.85 * b, 0.6 * b, 1))
                   }
 
-                  let provider = CGDataProvider(data: Data(pixels) as CFData)!
-                  let haze = CGImage(width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32,
-                                   bytesPerRow: size * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-                                   provider: provider, decode: nil, shouldInterpolate: true,
-                                   intent: .defaultIntent)!
-
-                  let plane = SCNPlane(width: CGFloat(extent), height: CGFloat(extent))
-                  let m = SCNMaterial()
-                  m.lightingModel = .constant
-                  m.diffuse.contents = UIImage(cgImage: haze)
-                  m.blendMode = .add
-                  m.isDoubleSided = true
-                  m.writesToDepthBuffer = false
-                  m.readsFromDepthBuffer = false
-                  plane.materials = [m]
-                  let node = SCNNode(geometry: plane)
-                  node.eulerAngles.x = -Float.pi / 2
-                  return node
+                  let mainNode = PointCloud.node(positions: pos, colors: col, pointSize: 0.07, minRadius: 0.7, maxRadius: 2.2)
+                  let brightNode = PointCloud.node(positions: bpos, colors: bcol, pointSize: 0.12, minRadius: 1.6, maxRadius: 3.6)
+                  let haloNode = PointCloud.node(positions: hpos, colors: hcol, pointSize: 0.07, minRadius: 0.6, maxRadius: 1.6)
+                  return (mainNode, brightNode, haloNode)
               }
           }
 
           // MARK: ===== SolarSystem =====
-
           // MARK: - Астрономия
 
           enum Astro {
@@ -454,7 +738,7 @@ jobs:
 
           // Кеплеровы элементы орбит по таблице JPL (NASA/JPL "Keplerian Elements for Approximate Positions
           // of the Major Planets", 1800–2050). Порядок: a, a', e, e', I, I', L, L', ϖ, ϖ', Ω, Ω'
-          // (угол в градусах, скорости изменения — на юлианское столетие, a в а.е.)
+          // (углы в градусах, скорости изменения — на юлианское столетие, a в а.е.)
           struct OrbitElements {
               let v: [Double]
 
@@ -516,74 +800,151 @@ jobs:
 
           enum PlanetStyle {
               case sun, mercury, venus, earth, mars, jupiter, saturn, uranus, neptune, pluto
+              case moon, io, europa, ganymede, callisto, titan, probe
+          }
+
+          struct MoonOrbit {
+              let parent: Int
+              let orbitKm: Double
+              let periodDays: Double
+              let phase0: Double      // долгота на J2000, градусы
+              let tiltDeg: Double     // наклон плоскости орбиты
+          }
+
+          struct ProbeInfo {
+              let raHours: Double     // направление ухода от Солнца
+              let decDeg: Double
+              let d0: Double          // расстояние от Солнца на 2 декабря 2026, а.е.
+              let rate: Double        // а.е. в год
           }
 
           struct BodyInfo {
               let name: String
               let radiusKm: Double
               let elements: OrbitElements?
+              let moon: MoonOrbit?
+              let probe: ProbeInfo?
               let color: UIColor
               let tiltDeg: Double
               let rotationHours: Double
               let style: PlanetStyle
+              let atmo: SIMD4<Float>?     // цвет атмосферы (rgb) и яркость (w)
+              let atmoScale: Double
 
               var radiusAU: Double { return radiusKm / Astro.auKm }
           }
 
           enum Bodies {
+              private static func col(_ r: Double, _ g: Double, _ b: Double) -> UIColor {
+                  return UIColor(red: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: 1)
+              }
+
+              private static func planet(_ name: String, _ km: Double, _ v: [Double], _ color: UIColor,
+                                         _ tilt: Double, _ rot: Double, _ style: PlanetStyle,
+                                         _ atmo: SIMD4<Float>?, _ atmoScale: Double) -> BodyInfo {
+                  return BodyInfo(name: name, radiusKm: km, elements: OrbitElements(v: v), moon: nil, probe: nil,
+                                  color: color, tiltDeg: tilt, rotationHours: rot, style: style,
+                                  atmo: atmo, atmoScale: atmoScale)
+              }
+
+              private static func moon(_ name: String, _ km: Double, _ orbit: MoonOrbit, _ color: UIColor,
+                                       _ style: PlanetStyle, _ atmo: SIMD4<Float>?, _ atmoScale: Double) -> BodyInfo {
+                  return BodyInfo(name: name, radiusKm: km, elements: nil, moon: orbit, probe: nil,
+                                  color: color, tiltDeg: 0, rotationHours: orbit.periodDays * 24, style: style,
+                                  atmo: atmo, atmoScale: atmoScale)
+              }
+
+              private static func probe(_ name: String, _ info: ProbeInfo) -> BodyInfo {
+                  return BodyInfo(name: name, radiusKm: 0.05, elements: nil, moon: nil, probe: info,
+                                  color: UIColor(red: 0.6, green: 1.0, blue: 0.7, alpha: 1), tiltDeg: 0,
+                                  rotationHours: 1, style: .probe, atmo: nil, atmoScale: 1)
+              }
+
               static let all: [BodyInfo] = [
-                  BodyInfo(name: "Солнце", radiusKm: 695700, elements: nil,
+                  BodyInfo(name: "Солнце", radiusKm: 695700, elements: nil, moon: nil, probe: nil,
                            color: UIColor(red: 1.0, green: 0.85, blue: 0.4, alpha: 1),
-                           tiltDeg: 7.25, rotationHours: 609.12, style: .sun),
-                  BodyInfo(name: "Меркурий", radiusKm: 2439.7,
-                           elements: OrbitElements(v: [0.38709927, 0.00000037, 0.20563593, 0.00001906, 7.00497902, -0.00594749,
-                                                       252.25032350, 149472.67411175, 77.45779628, 0.16047689, 48.33076593, -0.12534081]),
-                           color: UIColor(red: 0.7, green: 0.68, blue: 0.64, alpha: 1),
-                           tiltDeg: 0.03, rotationHours: 1407.6, style: .mercury),
-                  BodyInfo(name: "Венера", radiusKm: 6051.8,
-                           elements: OrbitElements(v: [0.72333566, 0.00000390, 0.00677672, -0.00004107, 3.39467605, -0.00078890,
-                                                       181.97909950, 58517.81538729, 131.60246718, 0.00268329, 76.67984255, -0.27769418]),
-                           color: UIColor(red: 0.95, green: 0.82, blue: 0.55, alpha: 1),
-                           tiltDeg: 177.36, rotationHours: 5832.5, style: .venus),
-                  BodyInfo(name: "Земля", radiusKm: 6371.0,
-                           elements: OrbitElements(v: [1.00000261, 0.00000562, 0.01671123, -0.00004392, -0.00001531, -0.01294668,
-                                                       100.46457166, 35999.37244981, 102.93768193, 0.32327364, 0.0, 0.0]),
-                           color: UIColor(red: 0.35, green: 0.6, blue: 1.0, alpha: 1),
-                           tiltDeg: 23.44, rotationHours: 23.9345, style: .earth),
-                  BodyInfo(name: "Марс", radiusKm: 3389.5,
-                           elements: OrbitElements(v: [1.52371034, 0.00001847, 0.09339410, 0.00007882, 1.84969142, -0.00813131,
-                                                       -4.55343205, 19140.30268499, -23.94362959, 0.44441088, 49.55953891, -0.29257343]),
-                           color: UIColor(red: 1.0, green: 0.45, blue: 0.3, alpha: 1),
-                           tiltDeg: 25.19, rotationHours: 24.6229, style: .mars),
-                  BodyInfo(name: "Юпитер", radiusKm: 69911,
-                           elements: OrbitElements(v: [5.20288700, -0.00011607, 0.04838624, -0.00013253, 1.30439695, -0.00183714,
-                                                       34.39644051, 3034.74612775, 14.72847983, 0.21252668, 100.47390909, 0.20469106]),
-                           color: UIColor(red: 0.9, green: 0.75, blue: 0.55, alpha: 1),
-                           tiltDeg: 3.13, rotationHours: 9.925, style: .jupiter),
-                  BodyInfo(name: "Сатурн", radiusKm: 58232,
-                           elements: OrbitElements(v: [9.53667594, -0.00125060, 0.05386179, -0.00050991, 2.48599187, 0.00193609,
-                                                       49.95424423, 1222.49362201, 92.59887831, -0.41897216, 113.66242448, -0.28867794]),
-                           color: UIColor(red: 0.95, green: 0.85, blue: 0.6, alpha: 1),
-                           tiltDeg: 26.73, rotationHours: 10.656, style: .saturn),
-                  BodyInfo(name: "Уран", radiusKm: 25362,
-                           elements: OrbitElements(v: [19.18916464, -0.00196176, 0.04725744, -0.00004397, 0.77263783, -0.00242939,
-                                                       313.23810451, 428.48202785, 170.95427630, 0.40805281, 74.01692503, 0.04240589]),
-                           color: UIColor(red: 0.6, green: 0.9, blue: 0.95, alpha: 1),
-                           tiltDeg: 97.77, rotationHours: 17.24, style: .uranus),
-                  BodyInfo(name: "Нептун", radiusKm: 24622,
-                           elements: OrbitElements(v: [30.06992276, 0.00026291, 0.00859048, 0.00005105, 1.77004347, 0.00035372,
-                                                       -55.12002969, 218.45945325, 44.96476227, -0.32241464, 131.78422574, -0.00508664]),
-                           color: UIColor(red: 0.3, green: 0.45, blue: 1.0, alpha: 1),
-                           tiltDeg: 28.32, rotationHours: 16.11, style: .neptune),
-                  BodyInfo(name: "Плутон", radiusKm: 1188.3,
-                           elements: OrbitElements(v: [39.48211675, -0.00031596, 0.24882730, 0.00005170, 17.14001206, 0.00004818,
-                                                       238.92903833, 145.20780515, 224.06891629, -0.04062942, 110.30393684, -0.01183482]),
-                           color: UIColor(red: 0.85, green: 0.72, blue: 0.62, alpha: 1),
-                           tiltDeg: 122.53, rotationHours: 153.29, style: .pluto)
+                           tiltDeg: 7.25, rotationHours: 609.12, style: .sun, atmo: nil, atmoScale: 1),
+                  Bodies.planet("Меркурий", 2439.7,
+                                [0.38709927, 0.00000037, 0.20563593, 0.00001906, 7.00497902, -0.00594749,
+                                 252.25032350, 149472.67411175, 77.45779628, 0.16047689, 48.33076593, -0.12534081],
+                                Bodies.col(0.7, 0.68, 0.64), 0.03, 1407.6, .mercury, nil, 1),
+                  Bodies.planet("Венера", 6051.8,
+                                [0.72333566, 0.00000390, 0.00677672, -0.00004107, 3.39467605, -0.00078890,
+                                 181.97909950, 58517.81538729, 131.60246718, 0.00268329, 76.67984255, -0.27769418],
+                                Bodies.col(0.95, 0.82, 0.55), 177.36, 5832.5, .venus,
+                                SIMD4<Float>(1.0, 0.82, 0.50, 1.2), 1.045),
+                  Bodies.planet("Земля", 6371.0,
+                                [1.00000261, 0.00000562, 0.01671123, -0.00004392, -0.00001531, -0.01294668,
+                                 100.46457166, 35999.37244981, 102.93768193, 0.32327364, 0.0, 0.0],
+                                Bodies.col(0.35, 0.6, 1.0), 23.44, 23.9345, .earth,
+                                SIMD4<Float>(0.35, 0.60, 1.0, 1.6), 1.022),
+                  Bodies.planet("Марс", 3389.5,
+                                [1.52371034, 0.00001847, 0.09339410, 0.00007882, 1.84969142, -0.00813131,
+                                 -4.55343205, 19140.30268499, -23.94362959, 0.44441088, 49.55953891, -0.29257343],
+                                Bodies.col(1.0, 0.45, 0.3), 25.19, 24.6229, .mars,
+                                SIMD4<Float>(0.90, 0.60, 0.45, 0.8), 1.018),
+                  Bodies.planet("Юпитер", 69911,
+                                [5.20288700, -0.00011607, 0.04838624, -0.00013253, 1.30439695, -0.00183714,
+                                 34.39644051, 3034.74612775, 14.72847983, 0.21252668, 100.47390909, 0.20469106],
+                                Bodies.col(0.9, 0.75, 0.55), 3.13, 9.925, .jupiter,
+                                SIMD4<Float>(0.85, 0.75, 0.60, 0.8), 1.02),
+                  Bodies.planet("Сатурн", 58232,
+                                [9.53667594, -0.00125060, 0.05386179, -0.00050991, 2.48599187, 0.00193609,
+                                 49.95424423, 1222.49362201, 92.59887831, -0.41897216, 113.66242448, -0.28867794],
+                                Bodies.col(0.95, 0.85, 0.6), 26.73, 10.656, .saturn,
+                                SIMD4<Float>(0.90, 0.80, 0.55, 0.8), 1.02),
+                  Bodies.planet("Уран", 25362,
+                                [19.18916464, -0.00196176, 0.04725744, -0.00004397, 0.77263783, -0.00242939,
+                                 313.23810451, 428.48202785, 170.95427630, 0.40805281, 74.01692503, 0.04240589],
+                                Bodies.col(0.6, 0.9, 0.95), 97.77, 17.24, .uranus,
+                                SIMD4<Float>(0.50, 0.90, 0.95, 1.3), 1.03),
+                  Bodies.planet("Нептун", 24622,
+                                [30.06992276, 0.00026291, 0.00859048, 0.00005105, 1.77004347, 0.00035372,
+                                 -55.12002969, 218.45945325, 44.96476227, -0.32241464, 131.78422574, -0.00508664],
+                                Bodies.col(0.3, 0.45, 1.0), 28.32, 16.11, .neptune,
+                                SIMD4<Float>(0.35, 0.50, 1.0, 1.5), 1.03),
+                  Bodies.planet("Плутон", 1188.3,
+                                [39.48211675, -0.00031596, 0.24882730, 0.00005170, 17.14001206, 0.00004818,
+                                 238.92903833, 145.20780515, 224.06891629, -0.04062942, 110.30393684, -0.01183482],
+                                Bodies.col(0.85, 0.72, 0.62), 122.53, 153.29, .pluto, nil, 1),
+                  // спутники (индексы родителей: 3 — Земля, 5 — Юпитер, 6 — Сатурн)
+                  Bodies.moon("Луна", 1737.4,
+                              MoonOrbit(parent: 3, orbitKm: 384400, periodDays: 27.321661, phase0: 218.316, tiltDeg: 5.145),
+                              Bodies.col(0.8, 0.8, 0.8), .moon, nil, 1),
+                  Bodies.moon("Ио", 1821.6,
+                              MoonOrbit(parent: 5, orbitKm: 421700, periodDays: 1.769138, phase0: 40, tiltDeg: 3.13),
+                              Bodies.col(1.0, 0.9, 0.4), .io, nil, 1),
+                  Bodies.moon("Европа", 1560.8,
+                              MoonOrbit(parent: 5, orbitKm: 671034, periodDays: 3.551181, phase0: 160, tiltDeg: 3.13),
+                              Bodies.col(0.9, 0.85, 0.8), .europa, nil, 1),
+                  Bodies.moon("Ганимед", 2631.2,
+                              MoonOrbit(parent: 5, orbitKm: 1070412, periodDays: 7.154553, phase0: 285, tiltDeg: 3.13),
+                              Bodies.col(0.7, 0.66, 0.6), .ganymede, nil, 1),
+                  Bodies.moon("Каллисто", 2410.3,
+                              MoonOrbit(parent: 5, orbitKm: 1882709, periodDays: 16.689017, phase0: 100, tiltDeg: 3.13),
+                              Bodies.col(0.5, 0.45, 0.4), .callisto, nil, 1),
+                  Bodies.moon("Титан", 2574.7,
+                              MoonOrbit(parent: 6, orbitKm: 1221870, periodDays: 15.945421, phase0: 200, tiltDeg: 26.73),
+                              Bodies.col(1.0, 0.7, 0.3), .titan, SIMD4<Float>(0.95, 0.60, 0.20, 1.4), 1.06),
+                  // космические аппараты: направление и расстояние по линейной модели движения
+                  Bodies.probe("Вояджер 1", ProbeInfo(raHours: 17.22, decDeg: 12.3, d0: 173.1, rate: 3.57)),
+                  Bodies.probe("Вояджер 2", ProbeInfo(raHours: 20.5, decDeg: -58.9, d0: 146.0, rate: 3.15))
               ]
           }
 
-          // MARK: - Процедурные текстуры планет
+          // MARK: - Процедурные текстуры планет и спутников
+
+          struct Maps {
+              let diffuse: UIImage
+              let normal: UIImage?
+              let specular: UIImage?
+          }
+
+          struct Sample {
+              var c: V3
+              var h: Double
+              var s: Double
+          }
 
           enum Textures {
               private static func mix(_ a: V3, _ b: V3, _ t: Double) -> V3 {
@@ -591,47 +952,76 @@ jobs:
                   return a + (b - a) * k
               }
 
-              static func color(_ s: PlanetStyle, _ x: Double, _ y: Double, _ z: Double, _ lat: Double, _ lon: Double) -> V3 {
+              private static func sstep(_ x: Double) -> Double {
+                  let t = min(1, max(0, x))
+                  return t * t * (3 - 2 * t)
+              }
+
+              static func hasNormals(_ s: PlanetStyle) -> Bool {
                   switch s {
+                  case .mercury, .mars, .earth, .pluto, .moon, .europa, .ganymede, .callisto:
+                      return true
+                  default:
+                      return false
+                  }
+              }
+
+              static func sample(_ st: PlanetStyle, _ x: Double, _ y: Double, _ z: Double, _ lat: Double, _ lon: Double) -> Sample {
+                  var out = Sample(c: V3(0.5, 0.5, 0.5), h: 0, s: 0.05)
+                  switch st {
                   case .sun:
                       let n = Noise.fbm(x * 5, y * 5, z * 5, 5)
                       let g = Noise.fbm(x * 18, y * 18, z * 18, 3)
                       let t = n * 0.6 + g * 0.6 - 0.1
-                      return mix(V3(0.95, 0.42, 0.08), V3(1.0, 0.93, 0.62), t)
+                      out.c = mix(V3(0.95, 0.42, 0.08), V3(1.0, 0.93, 0.62), t)
                   case .mercury:
                       let n = Noise.fbm(x * 7, y * 7, z * 7, 5)
-                      let cr = Noise.fbm(x * 25 + 3, y * 25, z * 25, 2)
-                      let g = 0.30 + 0.38 * n + 0.12 * cr
-                      return V3(g, g * 0.96, g * 0.9)
+                      let cr = Noise.craters(x, y, z, 6.0) + 0.5 * Noise.craters(x + 9, y + 4, z + 1, 16.0)
+                      let g = max(0.06, 0.30 + 0.30 * n + 0.28 * cr)
+                      out.c = V3(g, g * 0.96, g * 0.9)
+                      out.h = cr * 0.8 + n * 0.3
                   case .venus:
                       let w = Noise.fbm(x * 2 + 5, y * 2, z * 2, 3)
                       let n = Noise.fbm(x * 3 + w * 2, y * 6 + w * 2, z * 3 + w, 5)
-                      return mix(V3(0.78, 0.62, 0.38), V3(0.95, 0.86, 0.62), n * 1.3)
+                      out.c = mix(V3(0.78, 0.62, 0.38), V3(0.95, 0.86, 0.62), n * 1.3)
                   case .earth:
                       let e = Noise.fbm(x * 2.2 + 11, y * 2.2, z * 2.2, 6)
-                      let cloud = Noise.fbm(x * 3.2 + 40, y * 5, z * 3.2, 5)
+                      let dry = Noise.fbm(x * 3 + 90, y * 3, z * 3, 4)
+                      let al = abs(lat)
                       var c = V3(0, 0, 0)
                       if e < 0.53 {
-                          let depth = (0.53 - e) * 6
-                          c = mix(V3(0.12, 0.38, 0.62), V3(0.02, 0.08, 0.28), depth)
+                          let depth = sstep((0.53 - e) * 5)
+                          c = mix(V3(0.05, 0.30, 0.48), V3(0.01, 0.05, 0.20), depth)
+                          out.s = 0.9
+                          out.h = 0
                       } else {
-                          let h = (e - 0.53) * 4
-                          let dry = Noise.fbm(x * 3 + 90, y * 3, z * 3, 3)
-                          let land = mix(V3(0.16, 0.40, 0.14), V3(0.55, 0.45, 0.27), dry * 1.2 + h * 0.5)
-                          c = mix(land, V3(0.9, 0.9, 0.92), (h - 0.8) * 4)
+                          let hh = (e - 0.53) * 4
+                          let band = max(0, 1 - abs(al - 0.45) / 0.25)
+                          let desert = min(1, band * (0.4 + 1.2 * dry))
+                          var land = mix(V3(0.10, 0.32, 0.09), V3(0.34, 0.46, 0.17), dry * 1.4)
+                          land = mix(land, V3(0.72, 0.60, 0.38), desert)
+                          land = mix(land, V3(0.45, 0.40, 0.35), sstep(hh - 0.35))
+                          c = land
+                          if hh > 0.9 { c = mix(c, V3(0.95, 0.95, 0.98), sstep((hh - 0.9) * 2)) }
+                          out.h = hh * 0.6 + 0.4 * Noise.fbm(x * 14, y * 14, z * 14, 4)
+                          out.s = 0.05
                       }
-                      let al = abs(lat)
-                      if al > 1.3 { c = mix(c, V3(0.95, 0.97, 1.0), (al - 1.3) * 6) }
-                      c = mix(c, V3(1, 1, 1), min(0.85, max(0, (cloud - 0.5) * 3)))
-                      return c
+                      if al > 1.15 {
+                          c = mix(c, V3(0.93, 0.96, 1.0), sstep((al - 1.15) * 5))
+                          if out.s > 0.5 { out.s = 0.3 }
+                      }
+                      out.c = c
                   case .mars:
                       let n = Noise.fbm(x * 3, y * 3, z * 3, 5)
                       let dark = Noise.fbm(x * 1.8 + 7, y * 1.8, z * 1.8, 4)
+                      let cr = Noise.craters(x, y, z, 5.0) * 0.5
                       var c = mix(V3(0.78, 0.42, 0.24), V3(0.60, 0.30, 0.18), n)
                       c = mix(c, V3(0.30, 0.19, 0.15), (dark - 0.52) * 4)
+                      c = c * (1 + cr * 0.5)
                       let al = abs(lat)
                       if al > 1.38 { c = mix(c, V3(0.95, 0.95, 0.97), (al - 1.38) * 12) }
-                      return c
+                      out.c = c
+                      out.h = n * 0.6 + cr
                   case .jupiter:
                       let turb = Noise.fbm(x * 4 + 20, y * 14, z * 4, 4)
                       let band = sin(lat * 13 + turb * 3.5) * 0.5 + 0.5
@@ -644,86 +1034,218 @@ jobs:
                       let gx = dl / 0.22
                       let gy = (lat + 0.39) / 0.075
                       let spot = exp(-(gx * gx + gy * gy))
-                      return mix(c, V3(0.72, 0.28, 0.18), spot * 1.2)
+                      out.c = mix(c, V3(0.72, 0.28, 0.18), spot * 1.2)
                   case .saturn:
                       let turb = Noise.fbm(x * 3, y * 10, z * 3, 3)
                       let band = sin(lat * 11 + turb * 2) * 0.5 + 0.5
                       let c = mix(V3(0.70, 0.60, 0.42), V3(0.93, 0.85, 0.62), band)
-                      return c * (0.92 + 0.12 * Noise.fbm(x * 8, y * 30, z * 8, 2))
+                      out.c = c * (0.92 + 0.12 * Noise.fbm(x * 8, y * 30, z * 8, 2))
                   case .uranus:
                       let f = 0.95 + 0.06 * sin(lat * 8)
-                      return V3(0.58, 0.84, 0.87) * f
+                      out.c = V3(0.58, 0.84, 0.87) * f
                   case .neptune:
                       let n = Noise.fbm(x * 3, y * 8, z * 3, 4)
                       var c = mix(V3(0.15, 0.28, 0.80), V3(0.28, 0.45, 0.95), n * 1.4)
                       let streak = max(0, Noise.fbm(x * 3 + 60, y * 18, z * 3, 3) - 0.62) * 3
                       c = mix(c, V3(0.85, 0.92, 1.0), streak)
-                      return c
+                      out.c = c
                   case .pluto:
                       let n = Noise.fbm(x * 4, y * 4, z * 4, 5)
-                      return mix(V3(0.42, 0.30, 0.24), V3(0.85, 0.74, 0.64), n * 1.4)
+                      let cr = Noise.craters(x, y, z, 6.0) * 0.4
+                      var c = mix(V3(0.42, 0.30, 0.24), V3(0.85, 0.74, 0.64), n * 1.4)
+                      var dl = lon - 3.0
+                      if dl > Double.pi { dl -= 2 * Double.pi }
+                      if dl < -Double.pi { dl += 2 * Double.pi }
+                      let hx = dl / 0.5
+                      let hy = (lat - 0.3) / 0.4
+                      c = mix(c, V3(0.93, 0.87, 0.80), exp(-(hx * hx + hy * hy)))
+                      out.c = c * (1 + cr * 0.4)
+                      out.h = cr + n * 0.2
+                  case .moon:
+                      let base = Noise.fbm(x * 6, y * 6, z * 6, 5)
+                      let maria = sstep((Noise.fbm(x * 1.4 + 3, y * 1.4, z * 1.4, 4) - 0.50) * 7)
+                      let cr = Noise.craters(x, y, z, 7.0) + 0.6 * Noise.craters(x + 3, y + 1, z + 2, 18.0)
+                      var g = 0.55 + 0.22 * base + 0.32 * cr
+                      g = max(0.05, g * (1 - 0.55 * maria))
+                      out.c = V3(g, g, g * 1.02)
+                      out.h = cr * 0.9 + base * 0.2 - maria * 0.15
+                  case .io:
+                      let n = Noise.fbm(x * 4, y * 4, z * 4, 5)
+                      var c = mix(V3(0.92, 0.82, 0.30), V3(0.88, 0.50, 0.16), n * 1.3)
+                      let spots = max(0, Noise.fbm(x * 14 + 3, y * 14, z * 14, 3) - 0.66) * 6
+                      c = mix(c, V3(0.10, 0.07, 0.05), spots)
+                      let white = max(0, Noise.fbm(x * 7 + 9, y * 7, z * 7, 3) - 0.62) * 4
+                      c = mix(c, V3(0.95, 0.95, 0.85), white)
+                      out.c = c
+                  case .europa:
+                      let n = Noise.fbm(x * 3, y * 3, z * 3, 4)
+                      var c = mix(V3(0.86, 0.82, 0.76), V3(0.74, 0.66, 0.58), n)
+                      let line = 1 - sstep(abs(Noise.fbm(x * 9 + 2, y * 9, z * 9, 3) - 0.5) / 0.035)
+                      c = mix(c, V3(0.50, 0.32, 0.22), line * 0.8)
+                      out.c = c
+                      out.h = -line * 0.15 + n * 0.05
+                  case .ganymede:
+                      let n = Noise.fbm(x * 3, y * 3, z * 3, 4)
+                      let cr = Noise.craters(x, y, z, 8.0)
+                      let g = max(0.06, 0.35 + 0.25 * n + 0.2 * cr)
+                      var c = V3(g * 1.1, g, g * 0.9)
+                      let light = sstep((Noise.fbm(x * 2 + 5, y * 2, z * 2, 3) - 0.55) * 6)
+                      c = mix(c, V3(0.70, 0.68, 0.64), light * 0.6)
+                      out.c = c
+                      out.h = cr * 0.8 + n * 0.2
+                  case .callisto:
+                      let n = Noise.fbm(x * 4, y * 4, z * 4, 4)
+                      let cr = Noise.craters(x, y, z, 9.0) + 0.5 * Noise.craters(x + 2, y + 5, z + 3, 20.0)
+                      let g = max(0.05, 0.22 + 0.12 * n + 0.30 * cr)
+                      out.c = V3(g, g * 0.95, g * 0.88)
+                      out.h = cr
+                  case .titan:
+                      let n = Noise.fbm(x * 2, y * 4, z * 2, 4)
+                      out.c = mix(V3(0.80, 0.55, 0.22), V3(0.90, 0.68, 0.32), n * 1.5)
+                  case .probe:
+                      break
                   }
+                  return out
               }
 
-              private static func cgImage(pixels: [UInt8], width: Int, height: Int, alpha: Bool) -> UIImage {
-                  let provider = CGDataProvider(data: Data(pixels) as CFData)!
-                  let info: CGImageAlphaInfo = alpha ? .premultipliedLast : .noneSkipLast
-                  let cg = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-                                   bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                   bitmapInfo: CGBitmapInfo(rawValue: info.rawValue),
-                                   provider: provider, decode: nil, shouldInterpolate: true,
-                                   intent: .defaultIntent)!
-                  return UIImage(cgImage: cg)
-              }
-
-              static func make(_ style: PlanetStyle) -> UIImage {
-                  let width = 512
-                  let height = 256
+              static func make(_ st: PlanetStyle, width: Int, height: Int) -> Maps {
+                  let needN = hasNormals(st)
+                  let needS = (st == .earth)
                   var px = [UInt8](repeating: 255, count: width * height * 4)
-                  for j in 0..<height {
-                      let lat = Double.pi / 2 - (Double(j) + 0.5) / Double(height) * Double.pi
-                      let cl = cos(lat)
-                      let sl = sin(lat)
-                      for i in 0..<width {
-                          let lon = (Double(i) + 0.5) / Double(width) * 2 * Double.pi - Double.pi
-                          let c = color(style, cl * cos(lon), sl, cl * sin(lon), lat, lon)
-                          let o = (j * width + i) * 4
-                          px[o] = UInt8(max(0, min(255, c.x * 255)))
-                          px[o + 1] = UInt8(max(0, min(255, c.y * 255)))
-                          px[o + 2] = UInt8(max(0, min(255, c.z * 255)))
-                          px[o + 3] = 255
+                  var hs = [Float](repeating: 0, count: needN ? width * height : 1)
+                  var sp = [UInt8](repeating: 255, count: needS ? width * height * 4 : 4)
+
+                  px.withUnsafeMutableBufferPointer { pb in
+                      hs.withUnsafeMutableBufferPointer { hb in
+                          sp.withUnsafeMutableBufferPointer { sb in
+                              let pBase = pb.baseAddress!
+                              let hBase = hb.baseAddress!
+                              let sBase = sb.baseAddress!
+                              DispatchQueue.concurrentPerform(iterations: height) { j in
+                                  let lat = Double.pi / 2 - (Double(j) + 0.5) / Double(height) * Double.pi
+                                  let cl = cos(lat)
+                                  let sl = sin(lat)
+                                  for i in 0..<width {
+                                      let lon = (Double(i) + 0.5) / Double(width) * 2 * Double.pi - Double.pi
+                                      let smp = sample(st, cl * cos(lon), sl, cl * sin(lon), lat, lon)
+                                      let idx = j * width + i
+                                      let o = idx * 4
+                                      pBase[o] = ImageUtil.byte(smp.c.x)
+                                      pBase[o + 1] = ImageUtil.byte(smp.c.y)
+                                      pBase[o + 2] = ImageUtil.byte(smp.c.z)
+                                      pBase[o + 3] = 255
+                                      if needN { hBase[idx] = Float(smp.h) }
+                                      if needS {
+                                          let sv = ImageUtil.byte(smp.s)
+                                          sBase[o] = sv
+                                          sBase[o + 1] = sv
+                                          sBase[o + 2] = sv
+                                          sBase[o + 3] = 255
+                                      }
+                                  }
+                              }
+                          }
                       }
                   }
-                  return cgImage(pixels: px, width: width, height: height, alpha: false)
+
+                  var normalImage: UIImage? = nil
+                  if needN {
+                      let hsCopy = hs
+                      var np = [UInt8](repeating: 255, count: width * height * 4)
+                      np.withUnsafeMutableBufferPointer { nb in
+                          let nBase = nb.baseAddress!
+                          let strength: Float = (st == .earth) ? 14 : 22
+                          DispatchQueue.concurrentPerform(iterations: height) { j in
+                              let ju = max(j - 1, 0)
+                              let jd = min(j + 1, height - 1)
+                              for i in 0..<width {
+                                  let il = (i - 1 + width) % width
+                                  let ir = (i + 1) % width
+                                  let dx = hsCopy[j * width + ir] - hsCopy[j * width + il]
+                                  let dy = hsCopy[ju * width + i] - hsCopy[jd * width + i]
+                                  let nx = -dx * strength
+                                  let ny = -dy * strength
+                                  let len = sqrtf(nx * nx + ny * ny + 1)
+                                  let o = (j * width + i) * 4
+                                  nBase[o] = ImageUtil.byte(nx / len * 0.5 + 0.5)
+                                  nBase[o + 1] = ImageUtil.byte(ny / len * 0.5 + 0.5)
+                                  nBase[o + 2] = ImageUtil.byte(1 / len * 0.5 + 0.5)
+                                  nBase[o + 3] = 255
+                              }
+                          }
+                      }
+                      normalImage = ImageUtil.make(pixels: np, width: width, height: height, alpha: false)
+                  }
+
+                  let diffuse = ImageUtil.make(pixels: px, width: width, height: height, alpha: false)
+                  let spec: UIImage? = needS ? ImageUtil.make(pixels: sp, width: width, height: height, alpha: false) : nil
+                  return Maps(diffuse: diffuse, normal: normalImage, specular: spec)
+              }
+
+              // Облака Земли (прозрачная текстура)
+              static func clouds(width: Int, height: Int) -> UIImage {
+                  var px = [UInt8](repeating: 0, count: width * height * 4)
+                  px.withUnsafeMutableBufferPointer { pb in
+                      let base = pb.baseAddress!
+                      DispatchQueue.concurrentPerform(iterations: height) { j in
+                          let lat = Double.pi / 2 - (Double(j) + 0.5) / Double(height) * Double.pi
+                          let cl = cos(lat)
+                          let sl = sin(lat)
+                          for i in 0..<width {
+                              let lon = (Double(i) + 0.5) / Double(width) * 2 * Double.pi - Double.pi
+                              let x = cl * cos(lon)
+                              let y = sl
+                              let z = cl * sin(lon)
+                              let warp = Noise.fbm(x * 2 + 3, y * 2, z * 2, 3)
+                              let n = Noise.fbm(x * 3.2 + warp * 1.5 + 40, y * 5 + warp, z * 3.2, 6)
+                              let a = min(0.92, max(0, (n - 0.47) * 3.2))
+                              let o = (j * width + i) * 4
+                              let v = ImageUtil.byte(a)
+                              base[o] = v
+                              base[o + 1] = v
+                              base[o + 2] = v
+                              base[o + 3] = v
+                          }
+                      }
+                  }
+                  return ImageUtil.make(pixels: px, width: width, height: height, alpha: true)
               }
 
               // Кольца Сатурна: радиальный профиль (кольцо C, B, деление Кассини, кольцо A, щель Энке)
               static func ringTexture() -> UIImage {
-                  let width = 256
+                  let width = 512
                   let height = 4
                   var px = [UInt8](repeating: 0, count: width * height * 4)
                   for i in 0..<width {
                       let t = Double(i) / Double(width - 1)
                       var a = 0.0
-                      if t < 0.28 { a = 0.20 + 0.25 * t / 0.28 }
-                      else if t < 0.69 { a = 0.80 }
-                      else if t < 0.77 { a = 0.04 }
-                      else if t < 0.93 { a = 0.55 }
-                      else if t < 0.945 { a = 0.05 }
-                      else { a = max(0, 0.5 - (t - 0.945) * 9) }
-                      let v = 0.90 + 0.10 * sin(t * 180)
-                      let r = 0.84 * v
-                      let g = 0.76 * v
-                      let b = 0.60 * v
+                      if t < 0.28 {
+                          a = 0.20 + 0.25 * t / 0.28
+                      } else if t < 0.69 {
+                          a = 0.80
+                      } else if t < 0.77 {
+                          a = 0.04
+                      } else if t < 0.93 {
+                          a = 0.55
+                      } else if t < 0.945 {
+                          a = 0.05
+                      } else {
+                          a = max(0, 0.5 - (t - 0.945) * 9)
+                      }
+                      let fine = 0.90 + 0.10 * sin(t * 260) + 0.06 * Noise.value(t * 90, 0.5, 0.5)
+                      a = min(1, a * (0.85 + 0.3 * Noise.value(t * 140, 1.5, 2.5)))
+                      let r = 0.84 * fine
+                      let g = 0.76 * fine
+                      let b = 0.60 * fine
                       for j in 0..<height {
                           let o = (j * width + i) * 4
-                          px[o] = UInt8(max(0, min(255, r * a * 255)))
-                          px[o + 1] = UInt8(max(0, min(255, g * a * 255)))
-                          px[o + 2] = UInt8(max(0, min(255, b * a * 255)))
-                          px[o + 3] = UInt8(max(0, min(255, a * 255)))
+                          px[o] = ImageUtil.byte(r * a)
+                          px[o + 1] = ImageUtil.byte(g * a)
+                          px[o + 2] = ImageUtil.byte(b * a)
+                          px[o + 3] = ImageUtil.byte(a)
                       }
                   }
-                  return cgImage(pixels: px, width: width, height: height, alpha: true)
+                  return ImageUtil.make(pixels: px, width: width, height: height, alpha: true)
               }
           }
 
@@ -758,7 +1280,6 @@ jobs:
               static func make() -> SCNNode {
                   let root = SCNNode()
 
-                  // яркие реальные звёзды
                   var bp = [SIMD3<Float>]()
                   var bc = [SIMD4<Float>]()
                   for s in bright {
@@ -773,7 +1294,7 @@ jobs:
                       if s.3 == 3 { col = SIMD3<Float>(1.0, 0.6, 0.45) }
                       bc.append(SIMD4<Float>(col.x * br, col.y * br, col.z * br, 1))
                   }
-                  let brightNode = PointCloud.node(positions: bp, colors: bc, pointSize: 0.01, minRadius: 1.6, maxRadius: 2.6)
+                  let brightNode = PointCloud.node(positions: bp, colors: bc, pointSize: 0.01, minRadius: 1.8, maxRadius: 3.0)
                   brightNode.renderingOrder = -10
                   root.addChildNode(brightNode)
 
@@ -781,11 +1302,10 @@ jobs:
                   var rng = SplitMix64(seed: 777)
                   var fp = [SIMD3<Float>]()
                   var fc = [SIMD4<Float>]()
-                  for i in 0..<7000 {
+                  for i in 0..<16000 {
                       var eq = V3(0, 0, 0)
-                      var b: Float = 0.12 + 0.30 * rng.uniform() * rng.uniform()
+                      var b: Float = 0.10 + 0.30 * rng.uniform() * rng.uniform()
                       if i % 10 < 6 {
-                          // галактическая система -> экваториальная (матрица J2000)
                           let l = Double(rng.uniform()) * 2 * Double.pi
                           let lat = Double(rng.gauss()) * 9 * Double.pi / 180
                           let xg = cos(lat) * cos(l)
@@ -805,10 +1325,137 @@ jobs:
                       fp.append(sceneDirection(eq: eq))
                       fc.append(SIMD4<Float>(0.85 * b, 0.9 * b, 1.0 * b, 1))
                   }
-                  let faintNode = PointCloud.node(positions: fp, colors: fc, pointSize: 0.005, minRadius: 0.6, maxRadius: 1.0)
+                  let faintNode = PointCloud.node(positions: fp, colors: fc, pointSize: 0.005, minRadius: 0.6, maxRadius: 1.1)
                   faintNode.renderingOrder = -10
                   root.addChildNode(faintNode)
                   return root
+              }
+          }
+
+          // MARK: - Малые тела: пояса и облако Оорта
+
+          enum SmallBodies {
+              // Главный пояс астероидов, разбит на радиальные кольца — каждое вращается со своей скоростью (3-й закон Кеплера)
+              static func asteroidBelt(bins: Int) -> [(node: SCNNode, turnsPerYear: Double)] {
+                  var rng = SplitMix64(seed: 99)
+                  let lo: Float = 2.0
+                  let hi: Float = 3.4
+                  var pos = [[SIMD3<Float>]](repeating: [], count: bins)
+                  var col = [[SIMD4<Float>]](repeating: [], count: bins)
+                  var made = 0
+                  while made < 60000 {
+                      let a = 2.72 + 0.40 * rng.gauss()
+                      if a < 2.05 || a > 3.35 { continue }
+                      // люки Кирквуда — резонансы с Юпитером
+                      let g1 = abs(a - 2.50) < 0.035
+                      let g2 = abs(a - 2.82) < 0.025
+                      let g3 = abs(a - 2.95) < 0.02
+                      let g4 = abs(a - 3.27) < 0.018
+                      if (g1 || g2 || g3 || g4) && rng.uniform() < 0.92 { continue }
+                      let e = min(0.3, abs(rng.gauss()) * 0.09)
+                      let nu = rng.uniform() * 2 * Float.pi
+                      let r = a * (1 - e * e) / (1 + e * cosf(nu))
+                      let psi = rng.uniform() * 2 * Float.pi
+                      let inc = rng.gauss() * 0.11
+                      let node = rng.uniform() * 2 * Float.pi
+                      let y = r * sinf(inc * sinf(psi + node))
+                      let p = SIMD3<Float>(r * cosf(psi), y, -r * sinf(psi))
+                      var idx = Int((a - lo) / (hi - lo) * Float(bins))
+                      idx = min(bins - 1, max(0, idx))
+                      let br = 0.22 + 0.55 * rng.uniform() * rng.uniform()
+                      let tint = 0.8 + 0.4 * rng.uniform()
+                      pos[idx].append(p)
+                      col[idx].append(SIMD4<Float>(0.62 * tint * br, 0.55 * tint * br, 0.48 * tint * br, 1))
+                      made += 1
+                  }
+                  var result = [(node: SCNNode, turnsPerYear: Double)]()
+                  for k in 0..<bins where !pos[k].isEmpty {
+                      let node = PointCloud.node(positions: pos[k], colors: col[k], pointSize: 0.004, minRadius: 0.7, maxRadius: 1.8)
+                      node.renderingOrder = 6
+                      let aCenter = Double(lo) + (Double(k) + 0.5) * Double(hi - lo) / Double(bins)
+                      result.append((node: node, turnsPerYear: 1.0 / pow(aCenter, 1.5)))
+                  }
+                  return result
+              }
+
+              // Троянцы Юпитера (точки Лагранжа L4 и L5), узел потом поворачивается вслед за Юпитером
+              static func trojans() -> SCNNode {
+                  var rng = SplitMix64(seed: 5)
+                  var pos = [SIMD3<Float>]()
+                  var col = [SIMD4<Float>]()
+                  for sign in [1.0, -1.0] as [Float] {
+                      for _ in 0..<2200 {
+                          let psi = sign * Float.pi / 3 + rng.gauss() * 0.20
+                          let a = 5.2 + rng.gauss() * 0.16
+                          let y = rng.gauss() * 0.35
+                          pos.append(SIMD3<Float>(a * cosf(psi), y, -a * sinf(psi)))
+                          let b = 0.25 + 0.4 * rng.uniform()
+                          col.append(SIMD4<Float>(0.65 * b, 0.6 * b, 0.55 * b, 1))
+                      }
+                  }
+                  let node = PointCloud.node(positions: pos, colors: col, pointSize: 0.01, minRadius: 0.8, maxRadius: 1.8)
+                  node.renderingOrder = 6
+                  return node
+              }
+
+              // Пояс Койпера: классический пояс, плутино (резонанс 3:2) и рассеянный диск
+              static func kuiperBelt() -> SCNNode {
+                  var rng = SplitMix64(seed: 123)
+                  var pos = [SIMD3<Float>]()
+                  var col = [SIMD4<Float>]()
+                  for _ in 0..<26000 {
+                      let pick = rng.uniform()
+                      var a: Float = 0
+                      if pick < 0.55 {
+                          a = 44.5 + 2.4 * rng.gauss()
+                      } else if pick < 0.80 {
+                          a = 39.4 + 0.5 * rng.gauss()
+                      } else {
+                          a = 30 + 50 * rng.uniform()
+                      }
+                      a = max(28, a)
+                      let e = min(0.35, abs(rng.gauss()) * 0.08)
+                      let nu = rng.uniform() * 2 * Float.pi
+                      let r = a * (1 - e * e) / (1 + e * cosf(nu))
+                      let psi = rng.uniform() * 2 * Float.pi
+                      let inc = rng.gauss() * 0.16
+                      let node = rng.uniform() * 2 * Float.pi
+                      let y = r * sinf(inc * sinf(psi + node))
+                      pos.append(SIMD3<Float>(r * cosf(psi), y, -r * sinf(psi)))
+                      let b = 0.18 + 0.30 * rng.uniform()
+                      col.append(SIMD4<Float>(0.55 * b, 0.68 * b, 0.90 * b, 1))
+                  }
+                  let node = PointCloud.node(positions: pos, colors: col, pointSize: 0.05, minRadius: 0.7, maxRadius: 1.5)
+                  node.renderingOrder = 6
+                  return node
+              }
+
+              // Облако Оорта: внутреннее (диск ~2000–20000 а.е.) и внешнее (шар до ~100000 а.е.)
+              static func oortCloud() -> SCNNode {
+                  var rng = SplitMix64(seed: 2026)
+                  var pos = [SIMD3<Float>]()
+                  var col = [SIMD4<Float>]()
+                  for _ in 0..<70000 {
+                      let u = rng.uniform() * 2 - 1
+                      let ph = rng.uniform() * 2 * Float.pi
+                      let s = sqrtf(max(0, 1 - u * u))
+                      var d = SIMD3<Float>(s * cosf(ph), u, s * sinf(ph))
+                      var rad: Float = 0
+                      if rng.uniform() < 0.35 {
+                          d.y *= 0.35
+                          let len = max(0.001, sqrtf(d.x * d.x + d.y * d.y + d.z * d.z))
+                          d = d / len
+                          rad = 2000 * powf(10, rng.uniform())
+                      } else {
+                          rad = 20000 * powf(5, rng.uniform())
+                      }
+                      pos.append(d * rad)
+                      let b = 0.10 + 0.30 * rng.uniform()
+                      col.append(SIMD4<Float>(0.55 * b, 0.65 * b, 0.95 * b, 1))
+                  }
+                  let node = PointCloud.node(positions: pos, colors: col, pointSize: 1.0, minRadius: 0.7, maxRadius: 1.5)
+                  node.renderingOrder = 6
+                  return node
               }
           }
 
@@ -817,33 +1464,57 @@ jobs:
           final class SolarScene {
               let scene = SCNScene()
               let world = SCNNode()
+              let helio = SCNNode()          // всё, что неподвижно относительно Солнца (сдвигается на -центр)
+              let orbitGroup = SCNNode()
               let cameraNode = SCNNode()
               let starfield: SCNNode
               let sunGlow: SCNNode
-              let orbitGroup = SCNNode()
+              let sunGlow2: SCNNode
+              let sunRays: SCNNode
+              let sunRaysSpin: SCNNode
+              let trojans: SCNNode
+              let beltAnchor = SCNNode()
+              let kuiperAnchor = SCNNode()
+              let oortAnchor = SCNNode()
               let bodies = Bodies.all
 
               var pivots = [SCNNode]()
               var spinNodes = [SCNNode]()
               var markers = [SCNNode]()
               var positions = [V3]()
+              var moonAngle = [Double]()
+              var visible = [Bool]()
+              var atmoMaterials = [Int: SCNMaterial]()
+              var cloudNodes = [Int: SCNNode]()
+              var beltBins = [(node: SCNNode, turnsPerYear: Double)]()
+              var oortNode: SCNNode? = nil
 
               init() {
+                  let maps = SolarScene.generateMaps(Bodies.all)
                   starfield = Starfield.make()
                   sunGlow = Sprites.glowNode(r: 1.0, g: 0.85, b: 0.55)
+                  sunGlow2 = Sprites.glowNode(r: 1.0, g: 0.50, b: 0.20)
+                  let pair = Sprites.raysNode(r: 1.0, g: 0.82, b: 0.55)
+                  sunRays = pair.outer
+                  sunRaysSpin = pair.spinner
+                  trojans = SmallBodies.trojans()
 
                   scene.background.contents = UIColor.black
                   scene.rootNode.addChildNode(world)
-                  world.addChildNode(orbitGroup)
+                  world.addChildNode(helio)
+                  helio.addChildNode(orbitGroup)
 
                   let cam = SCNCamera()
                   cam.fieldOfView = 55
                   cam.zNear = 0.001
                   cam.zFar = 1000
                   cam.wantsHDR = true
-                  cam.bloomIntensity = 0.7
-                  cam.bloomThreshold = 0.9
-                  cam.bloomBlurRadius = 10
+                  cam.bloomIntensity = 0.9
+                  cam.bloomThreshold = 0.95
+                  cam.bloomBlurRadius = 12
+                  cam.vignettingIntensity = 0.35
+                  cam.vignettingPower = 1.0
+                  cam.saturation = 1.08
                   cameraNode.camera = cam
                   cameraNode.addChildNode(starfield)
                   scene.rootNode.addChildNode(cameraNode)
@@ -851,60 +1522,125 @@ jobs:
                   let ambientNode = SCNNode()
                   let ambient = SCNLight()
                   ambient.type = .ambient
-                  ambient.intensity = 40
+                  ambient.intensity = 55
                   ambient.color = UIColor.white
                   ambientNode.light = ambient
                   scene.rootNode.addChildNode(ambientNode)
 
                   positions = Array(repeating: V3(0, 0, 0), count: bodies.count)
-                  buildBodies()
-                  updatePositions(T: (Astro.julianDate(Date()) - 2451545.0) / 36525.0)
-                  buildOrbits(T: (Astro.julianDate(Date()) - 2451545.0) / 36525.0)
+                  moonAngle = Array(repeating: 0, count: bodies.count)
+                  visible = Array(repeating: true, count: bodies.count)
+
+                  buildBodies(maps: maps)
+                  buildSmallBodies()
+                  let jd0 = Astro.julianDate(Date())
+                  updatePositions(T: (jd0 - 2451545.0) / 36525.0, jd: jd0)
+                  buildOrbits(T: (jd0 - 2451545.0) / 36525.0)
+              }
+
+              private static func generateMaps(_ list: [BodyInfo]) -> [Maps?] {
+                  var result = [Maps?]()
+                  for b in list {
+                      if b.style == .probe {
+                          result.append(nil)
+                      } else if b.style == .earth {
+                          result.append(Textures.make(b.style, width: 2048, height: 1024))
+                      } else {
+                          result.append(Textures.make(b.style, width: 1024, height: 512))
+                      }
+                  }
+                  return result
               }
 
               func defaultDistance(_ i: Int) -> Double {
                   if i == 0 { return 90 }
+                  if bodies[i].probe != nil { return 30 }
                   return bodies[i].radiusAU * 5
               }
 
-              private func buildBodies() {
+              private func buildBodies(maps: [Maps?]) {
                   for (i, b) in bodies.enumerated() {
                       let pivot = SCNNode()
-                      let tilt = SCNNode()
-                      tilt.eulerAngles.z = Float(b.tiltDeg * Double.pi / 180)
                       let spin = SCNNode()
 
-                      let sphere = SCNSphere(radius: CGFloat(b.radiusAU))
-                      sphere.segmentCount = 64
-                      let mat = SCNMaterial()
-                      let tex = Textures.make(b.style)
-                      mat.diffuse.contents = tex
-                      if b.style == .sun {
-                          mat.lightingModel = .constant
-                          mat.emission.contents = tex
-                          mat.emission.intensity = 0.8
-                      } else {
-                          mat.lightingModel = .lambert
-                      }
-                      sphere.materials = [mat]
-                      spin.geometry = sphere
-                      tilt.addChildNode(spin)
+                      if b.probe == nil, let mp = maps[i] {
+                          let tilt = SCNNode()
+                          tilt.eulerAngles.z = Float(b.tiltDeg * Double.pi / 180)
 
-                      if b.style == .saturn {
-                          tilt.addChildNode(SolarScene.makeRing(inner: Float(b.radiusAU * 1.24), outer: Float(b.radiusAU * 2.27)))
-                      }
+                          let sphere = SCNSphere(radius: CGFloat(b.radiusAU))
+                          sphere.segmentCount = 96
+                          let mat = SCNMaterial()
+                          mat.diffuse.contents = mp.diffuse
+                          if b.style == .sun {
+                              mat.lightingModel = .constant
+                              mat.emission.contents = mp.diffuse
+                              mat.emission.intensity = 1.0
+                          } else if let spec = mp.specular {
+                              mat.lightingModel = .blinn
+                              mat.specular.contents = spec
+                              mat.shininess = 40
+                          } else {
+                              mat.lightingModel = .lambert
+                          }
+                          if let nm = mp.normal {
+                              mat.normal.contents = nm
+                              mat.normal.intensity = 1.0
+                          }
+                          sphere.materials = [mat]
+                          spin.geometry = sphere
+                          tilt.addChildNode(spin)
 
-                      pivot.addChildNode(tilt)
+                          if b.style == .saturn {
+                              tilt.addChildNode(SolarScene.makeRing(inner: Float(b.radiusAU * 1.24), outer: Float(b.radiusAU * 2.27)))
+                          }
+
+                          if b.style == .earth {
+                              let cloudSphere = SCNSphere(radius: CGFloat(b.radiusAU * 1.007))
+                              cloudSphere.segmentCount = 96
+                              let cm = SCNMaterial()
+                              cm.lightingModel = .lambert
+                              cm.diffuse.contents = Textures.clouds(width: 1024, height: 512)
+                              cm.writesToDepthBuffer = false
+                              cm.isDoubleSided = false
+                              cloudSphere.materials = [cm]
+                              let cloudNode = SCNNode(geometry: cloudSphere)
+                              cloudNode.renderingOrder = 15
+                              tilt.addChildNode(cloudNode)
+                              cloudNodes[i] = cloudNode
+                          }
+
+                          pivot.addChildNode(tilt)
+
+                          if let a = b.atmo {
+                              let shell = SCNSphere(radius: CGFloat(b.radiusAU * b.atmoScale))
+                              shell.segmentCount = 72
+                              let am = SCNMaterial()
+                              am.lightingModel = .constant
+                              am.blendMode = .add
+                              am.writesToDepthBuffer = false
+                              am.isDoubleSided = false
+                              am.shaderModifiers = [.fragment: Shaders.atmosphere]
+                              am.setValue(SCNVector4(a.x, a.y, a.z, a.w), forKey: "atmoColor")
+                              am.setValue(SCNVector4(1, 0, 0, 0), forKey: "sunDirView")
+                              shell.materials = [am]
+                              let shellNode = SCNNode(geometry: shell)
+                              shellNode.renderingOrder = 20
+                              pivot.addChildNode(shellNode)
+                              atmoMaterials[i] = am
+                          }
+                      }
 
                       if i == 0 {
                           let lightNode = SCNNode()
                           let light = SCNLight()
                           light.type = .omni
-                          light.intensity = 1200
+                          light.intensity = 1000
                           light.color = UIColor.white
                           lightNode.light = light
                           pivot.addChildNode(lightNode)
                           pivot.addChildNode(sunGlow)
+                          pivot.addChildNode(sunGlow2)
+                          pivot.addChildNode(sunRays)
                       }
 
                       let marker = Sprites.markerNode(color: b.color)
@@ -915,10 +1651,29 @@ jobs:
                       spinNodes.append(spin)
                       markers.append(marker)
                   }
+                  sunGlow2.opacity = 0.5
+                  sunRays.opacity = 0.75
+              }
+
+              private func buildSmallBodies() {
+                  beltBins = SmallBodies.asteroidBelt(bins: 14)
+                  for bin in beltBins { helio.addChildNode(bin.node) }
+                  helio.addChildNode(trojans)
+                  helio.addChildNode(SmallBodies.kuiperBelt())
+                  let oort = SmallBodies.oortCloud()
+                  oortNode = oort
+                  helio.addChildNode(oort)
+
+                  beltAnchor.position = SCNVector3(1.3, 0, -2.25)
+                  kuiperAnchor.position = SCNVector3(-38.1, 0, -22.0)
+                  oortAnchor.position = SCNVector3(26000, 0, -15000)
+                  helio.addChildNode(beltAnchor)
+                  helio.addChildNode(kuiperAnchor)
+                  helio.addChildNode(oortAnchor)
               }
 
               private static func makeRing(inner: Float, outer: Float) -> SCNNode {
-                  let seg = 128
+                  let seg = 160
                   var verts = [SCNVector3]()
                   var normals = [SCNVector3]()
                   var uvs = [CGPoint]()
@@ -957,7 +1712,7 @@ jobs:
               private func buildOrbits(T: Double) {
                   for b in bodies {
                       guard let el = b.elements else { continue }
-                      let pts = el.orbitPoints(T: T, count: 256)
+                      let pts = el.orbitPoints(T: T, count: 360)
                       var verts = [SCNVector3]()
                       var idx = [Int32]()
                       for p in pts {
@@ -982,40 +1737,114 @@ jobs:
               }
 
               // Реальные положения тел (гелиоцентрические, а.е., оси сцены)
-              func updatePositions(T: Double) {
+              func updatePositions(T: Double, jd: Double) {
                   for i in 0..<bodies.count {
                       if let el = bodies[i].elements {
                           positions[i] = Astro.sceneCoords(el.position(T: T))
-                      } else {
+                      } else if bodies[i].moon == nil && bodies[i].probe == nil {
                           positions[i] = V3(0, 0, 0)
+                      }
+                  }
+                  let d = jd - 2451545.0
+                  for i in 0..<bodies.count {
+                      if let m = bodies[i].moon {
+                          let deg = (m.phase0 + 360.0 * d / m.periodDays).truncatingRemainder(dividingBy: 360)
+                          let ang = deg * Double.pi / 180
+                          let rAU = m.orbitKm / Astro.auKm
+                          let lx = rAU * cos(ang)
+                          let lz = -rAU * sin(ang)
+                          let t = m.tiltDeg * Double.pi / 180
+                          // наклон плоскости орбиты — поворот вокруг оси z (как у полюса планеты)
+                          let ox = lx * cos(t)
+                          let oy = lx * sin(t)
+                          positions[i] = positions[m.parent] + V3(ox, oy, lz)
+                          moonAngle[i] = ang
+                      } else if let p = bodies[i].probe {
+                          let dist = p.d0 + p.rate * (jd - 2461377.0) / 365.25
+                          let ra = p.raHours * 15 * Double.pi / 180
+                          let dec = p.decDeg * Double.pi / 180
+                          let eq = V3(cos(dec) * cos(ra), cos(dec) * sin(ra), sin(dec))
+                          let dir = Starfield.sceneDirection(eq: eq)
+                          positions[i] = V3(Double(dir.x), Double(dir.y), Double(dir.z)) * dist
                       }
                   }
               }
 
               // Расставляем узлы относительно точки фокуса (плавающее начало координат — нет дрожания)
-              func apply(center: V3, camPos: V3, jd: Double) {
+              func apply(center: V3, camPos: V3, jd: Double, clock: Double) {
+                  let years = (jd - 2451545.0) / 365.25
+                  let hours = jd * 24.0
                   for i in 0..<bodies.count {
+                      let b = bodies[i]
                       let rel = positions[i] - center
                       pivots[i].position = SCNVector3(Float(rel.x), Float(rel.y), Float(rel.z))
                       let d = max(simd_length(rel - camPos), 1e-12)
+
+                      var vis = true
+                      if let m = b.moon {
+                          let parentRel = positions[m.parent] - center
+                          let dp = simd_length(parentRel - camPos)
+                          vis = dp < (m.orbitKm / Astro.auKm) * 80
+                      }
+                      visible[i] = vis
+                      pivots[i].isHidden = !vis
+
                       let s = Float(d * 0.028)
                       markers[i].scale = SCNVector3(s, s, s)
-                      markers[i].isHidden = bodies[i].radiusAU / d > 0.011
+                      markers[i].isHidden = b.radiusAU / d > 0.011
 
-                      let hours = jd * 24.0
-                      let turns = (hours / bodies[i].rotationHours).truncatingRemainder(dividingBy: 1.0)
-                      spinNodes[i].eulerAngles.y = Float(turns * 2 * Double.pi)
+                      if b.moon != nil {
+                          spinNodes[i].eulerAngles.y = Float(moonAngle[i])
+                      } else if b.probe == nil {
+                          let turns = (hours / b.rotationHours).truncatingRemainder(dividingBy: 1.0)
+                          spinNodes[i].eulerAngles.y = Float(turns * 2 * Double.pi)
+                          if let c = cloudNodes[i] {
+                              c.eulerAngles.y = Float(turns * 2 * Double.pi * 0.97) + Float(clock * 0.004)
+                          }
+                      }
+
+                      // направление на Солнце в системе камеры (для свечения атмосфер)
+                      if let am = atmoMaterials[i] {
+                          let toSun = simd_normalize(-positions[i])
+                          let f = simd_normalize(-camPos)
+                          var right = simd_cross(f, V3(0, 1, 0))
+                          if simd_length(right) < 1e-6 { right = V3(1, 0, 0) }
+                          right = simd_normalize(right)
+                          let up = simd_cross(right, f)
+                          let vx = simd_dot(toSun, right)
+                          let vy = simd_dot(toSun, up)
+                          let vz = -simd_dot(toSun, f)
+                          am.setValue(SCNVector4(Float(vx), Float(vy), Float(vz), 0), forKey: "sunDirView")
+                      }
                   }
+
                   let sunRel = positions[0] - center
                   let sunD = max(simd_length(sunRel - camPos), 1e-12)
                   let glowSize = Float(max(bodies[0].radiusAU * 16, sunD * 0.07))
                   sunGlow.scale = SCNVector3(glowSize, glowSize, glowSize)
-                  orbitGroup.position = SCNVector3(Float(-center.x), Float(-center.y), Float(-center.z))
+                  let g2 = glowSize * 3.2
+                  sunGlow2.scale = SCNVector3(g2, g2, g2)
+                  let raySize = Float(max(bodies[0].radiusAU * 38, sunD * 0.18))
+                  sunRays.scale = SCNVector3(raySize, raySize, raySize)
+                  sunRaysSpin.eulerAngles.z = Float(clock * 0.02)
+
+                  helio.position = SCNVector3(Float(-center.x), Float(-center.y), Float(-center.z))
+
+                  for bin in beltBins {
+                      let turns = (years * bin.turnsPerYear).truncatingRemainder(dividingBy: 1.0)
+                      bin.node.eulerAngles.y = Float(turns * 2 * Double.pi)
+                  }
+                  let camDist = simd_length(camPos)
+                  if let o = oortNode {
+                      o.isHidden = camDist < 250
+                      o.opacity = CGFloat(min(1, max(0, (camDist - 250) / 2500)))
+                  }
+                  let jp = positions[5]
+                  trojans.eulerAngles.y = Float(atan2(-jp.z, jp.x))
               }
           }
 
           // MARK: ===== Engine =====
-
           // Орбитальная камера вокруг точки фокуса
           final class OrbitCam {
               var yaw: Double
@@ -1037,29 +1866,41 @@ jobs:
               }
           }
 
+          struct LabelItem {
+              let text: String
+              let node: SCNNode
+              let index: Int          // индекс тела для касания, -1 — просто подпись
+          }
+
           final class Engine: NSObject, ObservableObject, SCNSceneRendererDelegate {
               static let speeds: [(String, Double)] = [
-                  ("1×", 1), ("1 ч/с", 3600), ("1 д/с", 86400), ("1 мес/с", 2629800), ("1 год/с", 31557600)
+                  ("Пауза", 0), ("1×", 1), ("1 ч/с", 3600), ("1 д/с", 86400),
+                  ("1 мес/с", 2629800), ("1 год/с", 31557600), ("10 лет/с", 315576000)
               ]
 
+              @Published var ready = false
               @Published var isGalaxy = true
               @Published var galaxyFocus = 0
               @Published var solarFocus = 0
-              @Published var speedIndex = 2
+              @Published var speedIndex = 3
+              @Published var showOrbits = true
+              @Published var showLabels = true
               @Published var dateText = ""
               @Published var infoText = ""
+              @Published var toast = ""
 
-              private let galaxy = GalaxyScene()
-              private let solar = SolarScene()
+              private var galaxy: GalaxyScene?
+              private var solar: SolarScene?
               private let gcam = OrbitCam(yaw: 0.0, pitch: 1.05, dist: 200)
               private let scam = OrbitCam(yaw: 0.5, pitch: 0.7, dist: 90)
 
               private weak var view: SCNView?
               private var labels = [UILabel]()
 
-              // состояние, которым живёт поток отрисовки
+              // состояние потока отрисовки
               private var activeGalaxy = true
               private var lastTime: TimeInterval = 0
+              private var clock: Double = 0
               private var publishClock: Double = 0
               private var jd: Double = Astro.julianDate(Date())
               private var speed: Double = 86400
@@ -1069,6 +1910,12 @@ jobs:
               private var gCenter = V3(0, 0, 0)
               private var sCenter = V3(0, 0, 0)
               private var solarFocusIndex = 0
+              private var galaxyAngle: Double = 0
+              private var lastTouch: Double = 0
+              private var hitLock = NSLock()
+              private var hits = [(Int, CGPoint)]()
+              private var orbitsOn = true
+              private var labelsOn = true
 
               private static let dateFormatter: DateFormatter = {
                   let f = DateFormatter()
@@ -1078,11 +1925,26 @@ jobs:
                   return f
               }()
 
+              override init() {
+                  super.init()
+                  DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                      let g = GalaxyScene()
+                      let s = SolarScene()
+                      DispatchQueue.main.async {
+                          guard let self = self else { return }
+                          self.galaxy = g
+                          self.solar = s
+                          self.ready = true
+                          self.applyMode()
+                      }
+                  }
+              }
+
               // MARK: Управление из интерфейса
 
               func attach(view: SCNView) {
                   self.view = view
-                  for _ in 0..<10 {
+                  for _ in 0..<26 {
                       let l = UILabel()
                       l.textColor = UIColor.white
                       l.font = UIFont.systemFont(ofSize: 11, weight: .medium)
@@ -1099,13 +1961,13 @@ jobs:
               }
 
               private func applyMode() {
-                  guard let v = view else { return }
+                  guard let v = view, let g = galaxy, let s = solar else { return }
                   if isGalaxy {
-                      v.scene = galaxy.scene
-                      v.pointOfView = galaxy.cameraNode
+                      v.scene = g.scene
+                      v.pointOfView = g.cameraNode
                   } else {
-                      v.scene = solar.scene
-                      v.pointOfView = solar.cameraNode
+                      v.scene = s.scene
+                      v.pointOfView = s.cameraNode
                   }
               }
 
@@ -1135,7 +1997,34 @@ jobs:
                   jd = Astro.julianDate(Date())
               }
 
+              func toggleOrbits() {
+                  showOrbits.toggle()
+                  orbitsOn = showOrbits
+              }
+
+              func toggleLabels() {
+                  showLabels.toggle()
+                  labelsOn = showLabels
+              }
+
+              func takeScreenshot() {
+                  guard let v = view else { return }
+                  let image = v.snapshot()
+                  UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+                  showToast("Снимок сохранён в «Фото»")
+              }
+
+              private func showToast(_ text: String) {
+                  toast = text
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
+                      self?.toast = ""
+                  }
+              }
+
+              // MARK: Жесты
+
               @objc func handlePan(_ g: UIPanGestureRecognizer) {
+                  lastTouch = CACurrentMediaTime()
                   let t = g.translation(in: g.view)
                   g.setTranslation(CGPoint.zero, in: g.view)
                   let cam = activeGalaxy ? gcam : scam
@@ -1145,6 +2034,7 @@ jobs:
               }
 
               @objc func handlePinch(_ g: UIPinchGestureRecognizer) {
+                  lastTouch = CACurrentMediaTime()
                   let s = Double(g.scale)
                   g.scale = 1
                   if s > 0.01 {
@@ -1153,12 +2043,40 @@ jobs:
                   }
               }
 
+              // Касание по объекту — полёт к нему
+              @objc func handleTap(_ g: UITapGestureRecognizer) {
+                  lastTouch = CACurrentMediaTime()
+                  let p = g.location(in: g.view)
+                  hitLock.lock()
+                  let snapshot = hits
+                  hitLock.unlock()
+                  var best = -1
+                  var bestDist: CGFloat = 48
+                  for h in snapshot {
+                      let dx = h.1.x - p.x
+                      let dy = (h.1.y - 16) - p.y
+                      let d = (dx * dx + dy * dy).squareRoot()
+                      if d < bestDist {
+                          bestDist = d
+                          best = h.0
+                      }
+                  }
+                  if best < 0 { return }
+                  if activeGalaxy {
+                      setGalaxyFocus(best)
+                  } else {
+                      setSolarFocus(best)
+                  }
+              }
+
               // MARK: Цикл отрисовки
 
               func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
+                  guard galaxy != nil, solar != nil else { return }
                   var dt = 0.0
                   if lastTime != 0 { dt = min(0.1, time - lastTime) }
                   lastTime = time
+                  clock += dt
 
                   if activeGalaxy {
                       updateGalaxy(dt)
@@ -1182,19 +2100,31 @@ jobs:
                   cam.dist = min(maxD, max(minD, cam.dist))
               }
 
+              private func idleSpin(_ cam: OrbitCam, dt: Double) {
+                  if CACurrentMediaTime() - lastTouch > 3.0 {
+                      cam.yaw += dt * 0.025
+                  }
+              }
+
               private func updateGalaxy(_ dt: Double) {
+                  guard let galaxy = galaxy else { return }
+                  galaxyAngle += dt * 0.02
+                  galaxy.rotor.eulerAngles.y = Float(galaxyAngle)
+                  let sd = Double(GalaxyConfig.sunDistance)
+                  let sunWorld = V3(sd * cos(galaxyAngle), 0, -sd * sin(galaxyAngle))
+
                   if let f = pendingGalaxyFocus {
                       pendingGalaxyFocus = nil
-                      var target = V3(0, 0, 0)
-                      if f == 1 { target = V3(Double(GalaxyConfig.sunDistance), 0, 0) }
+                      let target = (f == 1) ? sunWorld : V3(0, 0, 0)
                       gcam.offset = gCenter - target
-                      galaxyTarget = target
                       gcam.goal = (f == 1) ? 6 : 200
                   }
+                  galaxyTarget = (galaxyFocus == 1) ? sunWorld : V3(0, 0, 0)
                   gcam.offset = gcam.offset * exp(-dt * 3.5)
                   let center = galaxyTarget + gcam.offset
                   gCenter = center
                   smoothDistance(gcam, minD: 0.05, maxD: 600, dt: dt)
+                  idleSpin(gcam, dt: dt)
 
                   galaxy.world.position = SCNVector3(Float(-center.x), Float(-center.y), Float(-center.z))
                   let cp = gcam.position()
@@ -1204,16 +2134,17 @@ jobs:
                       cam.zNear = max(0.001, gcam.dist * 0.01)
                       cam.zFar = gcam.dist * 20 + 300
                   }
-                  let sunRel = V3(Double(GalaxyConfig.sunDistance), 0, 0) - center
+                  let sunRel = sunWorld - center
                   let d = max(simd_length(sunRel - cp), 1e-9)
                   let s = Float(d * 0.02)
                   galaxy.sunMarker.scale = SCNVector3(s, s, s)
               }
 
               private func updateSolar(_ dt: Double) {
+                  guard let solar = solar else { return }
                   jd += dt * speed / 86400.0
                   let T = (jd - 2451545.0) / 36525.0
-                  solar.updatePositions(T: T)
+                  solar.updatePositions(T: T, jd: jd)
 
                   if let f = pendingSolarFocus {
                       pendingSolarFocus = nil
@@ -1225,11 +2156,13 @@ jobs:
                   let center = solar.positions[solarFocusIndex] + scam.offset
                   sCenter = center
 
-                  let minD = solar.bodies[solarFocusIndex].radiusAU * 1.3
-                  smoothDistance(scam, minD: minD, maxD: 300, dt: dt)
+                  let minD = max(solar.bodies[solarFocusIndex].radiusAU * 1.3, 2e-7)
+                  smoothDistance(scam, minD: minD, maxD: 400000, dt: dt)
+                  idleSpin(scam, dt: dt)
 
                   let cp = scam.position()
-                  solar.apply(center: center, camPos: cp, jd: jd)
+                  solar.orbitGroup.isHidden = !orbitsOn
+                  solar.apply(center: center, camPos: cp, jd: jd, clock: clock)
                   solar.cameraNode.position = SCNVector3(Float(cp.x), Float(cp.y), Float(cp.z))
                   solar.cameraNode.look(at: SCNVector3Zero)
 
@@ -1248,25 +2181,31 @@ jobs:
                   if activeGalaxy {
                       let ly = Int(gcam.dist * 1000)
                       if galaxyFocus == 0 {
-                          info = "Центр Галактики · камера в \(ly) св. годах · Солнце на расстоянии ~26 700 св. лет от центра"
+                          info = "Центр Галактики · камера в \(ly) св. годах · Солнце в ~26 700 св. годах от центра"
                       } else {
                           info = "Солнце в рукаве Ориона · камера в \(ly) св. годах"
                       }
-                  } else {
+                  } else if let solar = solar {
                       date = Engine.dateFormatter.string(from: Astro.date(fromJD: jd))
                       let i = solarFocusIndex
-                      let name = solar.bodies[i].name
+                      let b = solar.bodies[i]
                       let r = simd_length(solar.positions[i])
                       let camKm = scam.dist * Astro.auKm
-                      let camText = camKm < 1_000_000
-                          ? String(format: "%.0f км", camKm)
-                          : String(format: "%.2f а.е.", scam.dist)
+                      var camText = ""
+                      if camKm < 1_000_000 {
+                          camText = String(format: "%.0f км", camKm)
+                      } else {
+                          camText = String(format: "%.3g а.е.", scam.dist)
+                      }
+                      let rText = String(format: "%.2f", r)
+                      let minText = String(format: "%.1f", r * 8.317)
                       if i == 0 {
                           info = "Солнце · радиус 695 700 км · камера: \(camText)"
+                      } else if b.probe != nil {
+                          let hText = String(format: "%.1f", r * 8.317 / 60)
+                          info = "\(b.name) · \(rText) а.е. от Солнца · сигнал идёт \(hText) ч · камера: \(camText)"
                       } else {
-                          let rText = String(format: "%.2f", r)
-                          let minText = String(format: "%.1f", r * 8.317)
-                          info = "\(name) · \(rText) а.е. от Солнца · свет идёт \(minText) мин · камера: \(camText)"
+                          info = "\(b.name) · \(rText) а.е. от Солнца · свет идёт \(minText) мин · камера: \(camText)"
                       }
                   }
                   let infoFinal = info
@@ -1279,28 +2218,41 @@ jobs:
 
               // Подписи объектов поверх сцены
               func renderer(_ renderer: SCNSceneRenderer, willRenderScene scene: SCNScene, atTime time: TimeInterval) {
-                  var items = [(String, SCNNode)]()
+                  guard let galaxy = galaxy, let solar = solar else { return }
+                  var items = [LabelItem]()
                   if activeGalaxy {
-                      items.append(("Центр Галактики", galaxy.centerAnchor))
-                      items.append(("Солнце", galaxy.sunAnchor))
+                      items.append(LabelItem(text: "Центр Галактики", node: galaxy.centerAnchor, index: 0))
+                      items.append(LabelItem(text: "Солнце", node: galaxy.sunAnchor, index: 1))
                   } else {
-                      for i in 0..<solar.bodies.count {
-                          items.append((solar.bodies[i].name, solar.pivots[i]))
+                      for i in 0..<solar.bodies.count where solar.visible[i] {
+                          items.append(LabelItem(text: solar.bodies[i].name, node: solar.pivots[i], index: i))
                       }
+                      let cd = scam.dist
+                      if cd > 0.8 && cd < 150 { items.append(LabelItem(text: "Пояс астероидов", node: solar.beltAnchor, index: -1)) }
+                      if cd > 25 && cd < 3000 { items.append(LabelItem(text: "Пояс Койпера", node: solar.kuiperAnchor, index: -1)) }
+                      if cd > 1500 { items.append(LabelItem(text: "Облако Оорта", node: solar.oortAnchor, index: -1)) }
                   }
-                  var results = [(String, CGPoint)?]()
+
+                  var results = [(String, CGPoint)]()
+                  var newHits = [(Int, CGPoint)]()
                   for item in items {
-                      let p = renderer.projectPoint(item.1.worldPosition)
+                      let p = renderer.projectPoint(item.node.worldPosition)
                       if p.z > 0 && p.z < 1 {
-                          results.append((item.0, CGPoint(x: CGFloat(p.x), y: CGFloat(p.y) + 16)))
-                      } else {
-                          results.append(nil)
+                          let pt = CGPoint(x: CGFloat(p.x), y: CGFloat(p.y) + 16)
+                          results.append((item.text, pt))
+                          if item.index >= 0 { newHits.append((item.index, pt)) }
                       }
                   }
+                  hitLock.lock()
+                  hits = newHits
+                  hitLock.unlock()
+
+                  let show = labelsOn
                   let snapshot = results
                   DispatchQueue.main.async {
                       for (i, label) in self.labels.enumerated() {
-                          if i < snapshot.count, let r = snapshot[i] {
+                          if show && i < snapshot.count {
+                              let r = snapshot[i]
                               if label.text != r.0 {
                                   label.text = r.0
                                   label.sizeToFit()
@@ -1331,8 +2283,10 @@ jobs:
                   let pan = UIPanGestureRecognizer(target: engine, action: #selector(Engine.handlePan(_:)))
                   pan.maximumNumberOfTouches = 1
                   let pinch = UIPinchGestureRecognizer(target: engine, action: #selector(Engine.handlePinch(_:)))
+                  let tap = UITapGestureRecognizer(target: engine, action: #selector(Engine.handleTap(_:)))
                   v.addGestureRecognizer(pan)
                   v.addGestureRecognizer(pinch)
+                  v.addGestureRecognizer(tap)
                   return v
               }
 
@@ -1340,7 +2294,6 @@ jobs:
           }
 
           // MARK: ===== SpaceRenderApp =====
-
           @main
           struct SpaceRenderApp: App {
               var body: some Scene {
@@ -1358,25 +2311,50 @@ jobs:
                       SceneContainer(engine: engine)
                           .ignoresSafeArea()
 
-                      VStack(spacing: 8) {
-                          HStack(spacing: 8) {
-                              chip("Галактика", active: engine.isGalaxy) { engine.setMode(galaxy: true) }
-                              chip("Солнечная система", active: !engine.isGalaxy) { engine.setMode(galaxy: false) }
-                          }
-                          if !engine.isGalaxy {
-                              Text(engine.dateText)
-                                  .font(.system(size: 12, weight: .medium, design: .monospaced))
+                      if engine.ready {
+                          VStack(spacing: 8) {
+                              HStack(spacing: 8) {
+                                  chip("Галактика", active: engine.isGalaxy) { engine.setMode(galaxy: true) }
+                                  chip("Солнечная система", active: !engine.isGalaxy) { engine.setMode(galaxy: false) }
+                              }
+                              if !engine.isGalaxy {
+                                  Text(engine.dateText)
+                                      .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                      .foregroundColor(.white.opacity(0.85))
+                              }
+                              Text(engine.infoText)
+                                  .font(.system(size: 12))
                                   .foregroundColor(.white.opacity(0.85))
+                                  .multilineTextAlignment(.center)
+                              if !engine.toast.isEmpty {
+                                  Text(engine.toast)
+                                      .font(.system(size: 13, weight: .semibold))
+                                      .foregroundColor(.white)
+                                      .padding(.horizontal, 14)
+                                      .padding(.vertical, 8)
+                                      .background(Capsule().fill(Color.blue.opacity(0.8)))
+                              }
+                              Spacer()
+                              bottomBar
                           }
-                          Text(engine.infoText)
-                              .font(.system(size: 12))
-                              .foregroundColor(.white.opacity(0.85))
-                              .multilineTextAlignment(.center)
-                          Spacer()
-                          bottomBar
+                          .padding(.horizontal, 10)
+                          .padding(.vertical, 8)
+                      } else {
+                          ZStack {
+                              Color.black
+                              VStack(spacing: 14) {
+                                  ProgressView()
+                                      .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                  Text("Строим Вселенную…")
+                                      .font(.system(size: 16, weight: .medium))
+                                      .foregroundColor(.white)
+                                  Text("Первый запуск может занять до минуты")
+                                      .font(.system(size: 12))
+                                      .foregroundColor(.gray)
+                              }
+                          }
+                          .ignoresSafeArea()
                       }
-                      .padding(.horizontal, 10)
-                      .padding(.vertical, 8)
                   }
                   .background(Color.black)
                   .preferredColorScheme(.dark)
@@ -1389,6 +2367,8 @@ jobs:
                       HStack(spacing: 8) {
                           chip("Центр Галактики", active: engine.galaxyFocus == 0) { engine.setGalaxyFocus(0) }
                           chip("Солнце", active: engine.galaxyFocus == 1) { engine.setGalaxyFocus(1) }
+                          chip("📷", active: false) { engine.takeScreenshot() }
+                          chip("Подписи", active: engine.showLabels) { engine.toggleLabels() }
                       }
                   } else {
                       VStack(spacing: 8) {
@@ -1407,6 +2387,11 @@ jobs:
                                   chip("Сейчас", active: false) { engine.resetTime() }
                               }
                           }
+                          HStack(spacing: 8) {
+                              chip("📷 Снимок", active: false) { engine.takeScreenshot() }
+                              chip("Орбиты", active: engine.showOrbits) { engine.toggleOrbits() }
+                              chip("Подписи", active: engine.showLabels) { engine.toggleLabels() }
+                          }
                       }
                   }
               }
@@ -1423,7 +2408,287 @@ jobs:
                   }
               }
           }
+
           SWIFTSRC
+          python3 icon.py
+          cat > icon_photo.b64 <<'PHOTO'
+          /9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwQDAwQEBAQFBQQFBwsHBwYGBw4KCggLEA4RERAOEA8SFBoWEhMYEw8QFh8XGBsb
+          HR0dERYgIh8cIhocHRz/2wBDAQUFBQcGBw0HBw0cEhASHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc
+          HBwcHBwcHBz/wAARCAKQApADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUF
+          BAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVW
+          V1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi
+          4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAEC
+          AxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVm
+          Z2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq
+          8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD5cFOzTKK5DYUnNAGKUAmgjFO4CZpRQFpwXFK47BSgUmOaXFFwsIaAKdtpOadxi4pe1JRS
+          ATvS0vvRigBaQdaU80lMBaKbmlBoZQuaUDNJ3pwpEsQjFJinmmUAIaSnYzS7TQAAUuaMUUCFFIaQ57UtFgQGm06mmnYYpYkYzwKS
+          ijNIApp4pc0v1oBiClNJz+FLTGhAacOtJSikMWlxzmgCngCgljMUtKRim4pghaTFKKU0hke2lxT8CjFNiGGl7UpFSw2vnxyPvUFO
+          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
+          zUjP/9k=
+          PHOTO
+          base64 -D -i icon_photo.b64 -o icon_photo.jpg
+          sips -s format png -z 1024 1024 icon_photo.jpg --out SpaceRender/Assets.xcassets/AppIcon.appiconset/icon.png
 
       - name: Generate Xcode project
         run: xcodegen generate
