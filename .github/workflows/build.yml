@@ -433,9 +433,11 @@ jobs:
               let centerAnchor = SCNNode()
               let sunAnchor = SCNNode()
               let sunMarker: SCNNode
+              let centerMarker: SCNNode
 
               init() {
                   sunMarker = Sprites.markerNode(color: UIColor(red: 1.0, green: 0.85, blue: 0.3, alpha: 1))
+                  centerMarker = Sprites.markerNode(color: UIColor(red: 1.0, green: 0.6, blue: 0.25, alpha: 1))
                   scene.background.contents = UIColor.black
                   scene.rootNode.addChildNode(world)
                   world.addChildNode(rotor)
@@ -444,13 +446,8 @@ jobs:
                   cam.fieldOfView = 55
                   cam.zNear = 0.1
                   cam.zFar = 5000
-                  cam.wantsHDR = true
-                  cam.bloomIntensity = 0.6
-                  cam.bloomThreshold = 0.7
-                  cam.bloomBlurRadius = 14
-                  cam.vignettingIntensity = 0.5
+                  cam.vignettingIntensity = 0.35
                   cam.vignettingPower = 1.0
-                  cam.saturation = 1.1
                   cameraNode.camera = cam
                   scene.rootNode.addChildNode(cameraNode)
 
@@ -482,6 +479,7 @@ jobs:
                   sunAnchor.position = SCNVector3(GalaxyConfig.sunDistance, 0, 0)
                   sunAnchor.addChildNode(sunMarker)
                   rotor.addChildNode(sunAnchor)
+                  centerAnchor.addChildNode(centerMarker)
                   world.addChildNode(centerAnchor)
               }
 
@@ -590,24 +588,28 @@ jobs:
                                       let warm = barI + bulge
 
                                       let hiiN = smooth(0.6, 0.74, fb(xx * 0.5 + 5, zz * 0.5, 3.5, 3))
-                                      let hii = armsI * hiiN * 0.6
-                                      let deep = (disk * 0.9 + armsI * 0.7) * mott
-                                      let armB = armsI * (0.35 + 0.9 * detail) * 0.4 * mott
+                                      let hiiA = min(0.25, armsI * hiiN * 0.3)
 
-                                      var cr: Float = 0.05 * deep + 0.22 * armB + 0.9 * warm + 1.0 * hii
-                                      var cg: Float = 0.12 * deep + 0.40 * armB + 0.70 * warm + 0.35 * hii
-                                      var cb: Float = 0.55 * deep + 1.0 * armB + 0.40 * warm + 0.5 * hii
-                                      cr = (1 - expf(-cr * 1.5)) * 0.66
-                                      cg = (1 - expf(-cg * 1.5)) * 0.66
-                                      cb = (1 - expf(-cb * 1.5)) * 0.66
+                                      // синий газ: очень тёмно-синий и прозрачный, не светится
+                                      let blueDen = (disk * 0.9 + armsI * 0.7) * mott * 0.55
+                                          + armsI * (0.35 + 0.9 * detail) * 0.4 * mott * 0.5
+                                      let ab = min(0.60, blueDen * 0.8)
+                                      let armMix = min(1, armsI * 1.4)
+                                      // тусклое тёплое ядро и перемычка
+                                      let aw = min(0.5, warm * 0.55)
 
-                                      // коричневая туманность внутри галактики
+                                      let cr: Float = ab * (0.03 + 0.05 * armMix) + 0.33 * aw + 0.5 * hiiA
+                                      let cg: Float = ab * (0.07 + 0.10 * armMix) + 0.24 * aw + 0.12 * hiiA
+                                      let cb: Float = ab * (0.30 + 0.20 * armMix) + 0.13 * aw + 0.18 * hiiA
+
+                                      // коричневая туманность внутри галактики (тёмная)
                                       let rhoBase = fb(xx * 0.09 + 20, zz * 0.09, 5.5, 5)
                                       let rho = rhoBase * rhoBase * 3.6
                                       let bAmount = min(1.3, max(0, rho * (0.30 * disk + armsI * 0.95) * edge))
-                                      let br = (1 - expf(-0.62 * bAmount * 1.4)) * 0.55
-                                      let bg = (1 - expf(-0.34 * bAmount * 1.4)) * 0.55
-                                      let bb = (1 - expf(-0.14 * bAmount * 1.4)) * 0.55
+                                      let ba = min(0.5, bAmount * 0.42)
+                                      let br = 0.26 * ba
+                                      let bg = 0.13 * ba
+                                      let bb = 0.05 * ba
 
                                       // пылевые нити (коричневатые, полупрозрачные)
                                       let rid = 1 - abs(2 * fb(xx * 0.45 + 11, zz * 0.45, 6.5, 5) - 1)
@@ -714,7 +716,7 @@ jobs:
                           bcol.append(SIMD4<Float>(c.x, c.y, c.z, 1))
                       }
                       pos.append(p)
-                      col.append(SIMD4<Float>(c.x * b * 0.8, c.y * b * 0.8, c.z * b * 0.8, 1))
+                      col.append(SIMD4<Float>(c.x * b * 0.6, c.y * b * 0.6, c.z * b * 0.6, 1))
                   }
 
                   // гало: редкие старые жёлтые звёзды вокруг
@@ -1853,6 +1855,551 @@ jobs:
               }
           }
 
+          // MARK: ===== BlackHole =====
+          // MARK: - Sgr A*: реальные параметры
+          // Масса 4,297 млн M☉ и расстояние 8277 пк — GRAVITY Collaboration (2022).
+          // Радиус Шварцшильда Rs = 2GM/c² = 2,95325 км на каждую массу Солнца.
+          enum SgrA {
+              static let massSolar = 4.297e6
+              static let rsKm = 2.95325 * 4.297e6                     // ≈ 12,69 млн км
+              static let rsAU = rsKm / Astro.auKm                      // ≈ 0,0848 а.е.
+              static let gm = 4 * Double.pi * Double.pi * 4.297e6      // G·M в а.е.³/год² (G·M☉ = 4π²)
+              static let kmPerSecPerAUyr = 4.74047                     // 1 а.е./год в км/с
+              static let lightSpeedKmS = 299792.458
+              static let distancePc = 8277.0
+              static let distanceLightYears = 8277.0 * 3.26156         // ≈ 26 990 св. лет
+
+              // период круговой орбиты на расстоянии r (а.е.), годы — 3-й закон Кеплера
+              static func period(atAU r: Double) -> Double {
+                  return 2 * Double.pi * (r * r * r / gm).squareRoot()
+              }
+          }
+
+          // Звезда на кеплеровой орбите вокруг Sgr A* + релятивистская прецессия Шварцшильда
+          struct StarOrbit {
+              let name: String
+              let a: Double          // большая полуось, а.е.
+              let e: Double
+              let incl: Double       // радианы
+              let node: Double
+              let omega: Double
+              let period: Double     // годы
+              let t0: Double         // момент периастра, год
+              let radiusAU: Double
+
+              init(name: String, period: Double, e: Double, inclDeg: Double, nodeDeg: Double,
+                   omegaDeg: Double, t0: Double, radiusAU: Double) {
+                  self.name = name
+                  self.period = period
+                  self.a = pow(SgrA.massSolar * period * period, 1.0 / 3.0)   // a³ = M·P²
+                  self.e = e
+                  self.incl = inclDeg * Double.pi / 180
+                  self.node = nodeDeg * Double.pi / 180
+                  self.omega = omegaDeg * Double.pi / 180
+                  self.t0 = t0
+                  self.radiusAU = radiusAU
+              }
+
+              // поворот орбиты на Δφ = 3π·Rs / (a (1 − e²)) за оборот
+              var precessionPerOrbit: Double {
+                  return 3 * Double.pi * SgrA.rsAU / (a * (1 - e * e))
+              }
+
+              private func rotate(xp: Double, yp: Double, w: Double) -> V3 {
+                  let cw = cos(w), sw = sin(w)
+                  let cn = cos(node), sn = sin(node)
+                  let ci = cos(incl), si = sin(incl)
+                  let m11 = cw * cn - sw * sn * ci
+                  let m12 = -sw * cn - cw * sn * ci
+                  let m21 = cw * sn + sw * cn * ci
+                  let m22 = -sw * sn + cw * cn * ci
+                  let m31 = sw * si
+                  let m32 = cw * si
+                  let x = m11 * xp + m12 * yp
+                  let y = m21 * xp + m22 * yp
+                  let z = m31 * xp + m32 * yp
+                  return Astro.sceneCoords(V3(x, y, z))
+              }
+
+              func position(year: Double) -> V3 {
+                  let n = year - t0
+                  let frac = (n / period).truncatingRemainder(dividingBy: 1.0)
+                  var M = frac * 2 * Double.pi
+                  if M > Double.pi { M -= 2 * Double.pi }
+                  if M < -Double.pi { M += 2 * Double.pi }
+                  var E = M + 0.85 * e * (M >= 0 ? 1.0 : -1.0)
+                  for _ in 0..<40 {
+                      E -= (E - e * sin(E) - M) / (1 - e * cos(E))
+                  }
+                  let xp = a * (cos(E) - e)
+                  let yp = a * (1 - e * e).squareRoot() * sin(E)
+                  let w = omega + precessionPerOrbit * (n / period)
+                  return rotate(xp: xp, yp: yp, w: w)
+              }
+
+              func orbitPoints(count: Int) -> [V3] {
+                  var pts = [V3]()
+                  for i in 0..<count {
+                      let E = Double(i) / Double(count) * 2 * Double.pi
+                      let xp = a * (cos(E) - e)
+                      let yp = a * (1 - e * e).squareRoot() * sin(E)
+                      pts.append(rotate(xp: xp, yp: yp, w: omega))
+                  }
+                  return pts
+              }
+
+              // скорость по закону сохранения энергии (vis-viva), км/с
+              func speedKmS(atAU r: Double) -> Double {
+                  let v2 = SgrA.gm * (2 / r - 1 / a)
+                  return max(0, v2).squareRoot() * SgrA.kmPerSecPerAUyr
+              }
+          }
+
+          // MARK: - Сцена чёрной дыры (единицы — а.е.)
+
+          final class BlackHoleScene {
+              let scene = SCNScene()
+              let world = SCNNode()
+              let orbitGroup = SCNNode()
+              let cameraNode = SCNNode()
+              let starfield: SCNNode
+              let pivotBH = SCNNode()           // центр: тень, диск, линза
+              let hotSpotGlow: SCNNode
+              let overlay: SCNNode              // доплеровское усиление яркости
+              let lens: SCNNode
+
+              var pivots = [SCNNode]()          // 0 — чёрная дыра, 1 — горячее пятно, 2 — S2, далее другие звёзды
+              var markers = [SCNNode]()
+              var glows = [SCNNode]()
+              var positions = [V3]()
+              var diskRings = [(node: SCNNode, period: Double)]()
+              var stars = [StarOrbit]()
+
+              static let diskInner = 3.0        // в Rs — последняя устойчивая круговая орбита (ISCO)
+              static let diskOuter = 16.0
+              static let shadowRadius = 2.598   // в Rs — 3√3/2
+
+              // горячее пятно на круговой орбите 4 Rs (вспышки Sgr A* наблюдали на 3–5 Rs, период ~ 45 мин)
+              static let hotSpotRs = 4.0
+
+              init() {
+                  starfield = Starfield.make()
+                  hotSpotGlow = Sprites.glowNode(r: 1.0, g: 0.85, b: 0.5)
+                  overlay = SCNNode()
+                  lens = SCNNode()
+
+                  scene.background.contents = UIColor.black
+                  scene.rootNode.addChildNode(world)
+                  world.addChildNode(orbitGroup)
+
+                  let cam = SCNCamera()
+                  cam.fieldOfView = 55
+                  cam.zNear = 0.001
+                  cam.zFar = 1000
+                  cam.wantsHDR = true
+                  cam.bloomIntensity = 1.1
+                  cam.bloomThreshold = 0.7
+                  cam.bloomBlurRadius = 12
+                  cam.vignettingIntensity = 0.4
+                  cam.vignettingPower = 1.0
+                  cameraNode.camera = cam
+                  cameraNode.addChildNode(starfield)
+                  scene.rootNode.addChildNode(cameraNode)
+
+                  buildStars()
+                  positions = Array(repeating: V3(0, 0, 0), count: 2 + stars.count)
+                  buildCenter()
+                  buildStarNodes()
+                  updatePositions(year: 2000.0 + (Astro.julianDate(Date()) - 2451545.0) / 365.25)
+              }
+
+              // MARK: Звёзды
+
+              private func buildStars() {
+                  // S2 — реальные параметры (GRAVITY / Wikipedia): P = 16,0518 г., e = 0,88466,
+                  // i = 133,818°, Ω = 227,85°, ω = 66,13°, периастр 2018,37974
+                  stars.append(StarOrbit(name: "S2", period: 16.0518, e: 0.88466, inclDeg: 133.818,
+                                         nodeDeg: 227.85, omegaDeg: 66.13, t0: 2018.37974, radiusAU: 0.0316))
+                  // остальные S-звёзды — условные (случайные орбиты в том же диапазоне размеров)
+                  var rng = SplitMix64(seed: 8277)
+                  for i in 0..<24 {
+                      let aAU = 400 + 2000 * Double(rng.uniform()) * Double(rng.uniform())
+                      let period = (aAU * aAU * aAU / SgrA.massSolar).squareRoot()
+                      let e = 0.2 + 0.75 * Double(rng.uniform())
+                      let incl = Double(rng.uniform()) * 180
+                      let node = Double(rng.uniform()) * 360
+                      let omega = Double(rng.uniform()) * 360
+                      let t0 = 2000 + Double(rng.uniform()) * period
+                      stars.append(StarOrbit(name: "S\(i + 3)", period: period, e: e, inclDeg: incl,
+                                             nodeDeg: node, omegaDeg: omega, t0: t0,
+                                             radiusAU: 0.02 + 0.03 * Double(rng.uniform())))
+                  }
+              }
+
+              private func buildStarNodes() {
+                  for (i, st) in stars.enumerated() {
+                      let pivot = SCNNode()
+                      let sphere = SCNSphere(radius: CGFloat(st.radiusAU))
+                      sphere.segmentCount = 24
+                      let m = SCNMaterial()
+                      m.lightingModel = .constant
+                      m.diffuse.contents = UIColor(red: 0.75, green: 0.85, blue: 1.0, alpha: 1)
+                      sphere.materials = [m]
+                      pivot.addChildNode(SCNNode(geometry: sphere))
+                      let glow = Sprites.glowNode(r: 0.55, g: 0.7, b: 1.0)
+                      pivot.addChildNode(glow)
+                      let marker = Sprites.markerNode(color: UIColor(red: 0.6, green: 0.8, blue: 1.0, alpha: 1))
+                      marker.isHidden = (i != 0)
+                      pivot.addChildNode(marker)
+                      world.addChildNode(pivot)
+                      pivots.append(pivot)
+                      markers.append(marker)
+                      glows.append(glow)
+
+                      // линия орбиты: S2 ярче, остальные еле заметны
+                      let pts = st.orbitPoints(count: 360)
+                      let line = BlackHoleScene.lineNode(points: pts,
+                                                         color: i == 0 ? UIColor(red: 0.6, green: 0.8, blue: 1.0, alpha: 0.7)
+                                                                        : UIColor(red: 0.5, green: 0.6, blue: 0.9, alpha: 0.18))
+                      orbitGroup.addChildNode(line)
+                  }
+              }
+
+              private static func lineNode(points: [V3], color: UIColor) -> SCNNode {
+                  var verts = [SCNVector3]()
+                  var idx = [Int32]()
+                  for p in points {
+                      verts.append(SCNVector3(Float(p.x), Float(p.y), Float(p.z)))
+                  }
+                  for i in 0..<points.count {
+                      idx.append(Int32(i))
+                      idx.append(Int32((i + 1) % points.count))
+                  }
+                  let geo = SCNGeometry(sources: [SCNGeometrySource(vertices: verts)],
+                                        elements: [SCNGeometryElement(indices: idx, primitiveType: .line)])
+                  let m = SCNMaterial()
+                  m.lightingModel = .constant
+                  m.diffuse.contents = color
+                  m.writesToDepthBuffer = false
+                  geo.materials = [m]
+                  let node = SCNNode(geometry: geo)
+                  node.renderingOrder = 5
+                  return node
+              }
+
+              // MARK: Центр: тень, диск аккреции, гравитационная линза
+
+              private static func annulus(radii: [Float], segments: Int, v0: Float, v1: Float,
+                                          color: (Float, Float) -> SIMD4<Float>) -> SCNGeometry {
+                  let m = radii.count
+                  var verts = [SCNVector3]()
+                  var cols = [SIMD4<Float>]()
+                  var uvs = [CGPoint]()
+                  for k in 0..<m {
+                      let r = radii[k]
+                      let v = m > 1 ? v0 + (v1 - v0) * Float(k) / Float(m - 1) : v0
+                      for j in 0...segments {
+                          let u = Float(j) / Float(segments)
+                          let psi = u * 2 * Float.pi
+                          verts.append(SCNVector3(r * cosf(psi), 0, -r * sinf(psi)))
+                          cols.append(color(r, psi))
+                          uvs.append(CGPoint(x: CGFloat(u), y: CGFloat(v)))
+                      }
+                  }
+                  var idx = [Int32]()
+                  let row = segments + 1
+                  for k in 0..<(m - 1) {
+                      for j in 0..<segments {
+                          let a = Int32(k * row + j)
+                          let b = Int32(k * row + j + 1)
+                          let c = Int32((k + 1) * row + j)
+                          let d = Int32((k + 1) * row + j + 1)
+                          idx.append(contentsOf: [a, c, b, b, c, d])
+                      }
+                  }
+                  let cData = cols.withUnsafeBufferPointer { Data(buffer: $0) }
+                  let cSrc = SCNGeometrySource(data: cData, semantic: .color, vectorCount: cols.count,
+                                               usesFloatComponents: true, componentsPerVector: 4,
+                                               bytesPerComponent: MemoryLayout<Float>.size, dataOffset: 0,
+                                               dataStride: MemoryLayout<SIMD4<Float>>.stride)
+                  return SCNGeometry(sources: [SCNGeometrySource(vertices: verts),
+                                               SCNGeometrySource(textureCoordinates: uvs), cSrc],
+                                     elements: [SCNGeometryElement(indices: idx, primitiveType: .triangles)])
+              }
+
+              private static func additiveMaterial(_ texture: UIImage?) -> SCNMaterial {
+                  let m = SCNMaterial()
+                  m.lightingModel = .constant
+                  m.diffuse.contents = texture ?? UIColor.white
+                  m.blendMode = .add
+                  m.isDoubleSided = true
+                  m.writesToDepthBuffer = false
+                  m.readsFromDepthBuffer = true
+                  return m
+              }
+
+              // температура диска T ∝ r^(-3/4): белый у края, оранжевый, тёмно-красный снаружи
+              private static func diskColor(_ t: Float) -> SIMD3<Float> {
+                  let c0 = SIMD3<Float>(1.0, 0.93, 0.80)
+                  let c1 = SIMD3<Float>(1.0, 0.60, 0.22)
+                  let c2 = SIMD3<Float>(0.55, 0.12, 0.04)
+                  if t > 0.65 {
+                      let k = (t - 0.65) / 0.35
+                      return c1 + (c0 - c1) * k
+                  }
+                  let k = max(0, (t - 0.3) / 0.35)
+                  return c2 + (c1 - c2) * k
+              }
+
+              private func buildCenter() {
+                  let rs = Float(SgrA.rsAU)
+
+                  // тень чёрной дыры (3√3/2 · Rs): чёрная сфера, закрывает то, что за ней
+                  let shadow = SCNSphere(radius: CGFloat(rs * Float(BlackHoleScene.shadowRadius)))
+                  shadow.segmentCount = 64
+                  let sm = SCNMaterial()
+                  sm.lightingModel = .constant
+                  sm.diffuse.contents = UIColor.black
+                  shadow.materials = [sm]
+                  let shadowNode = SCNNode(geometry: shadow)
+                  shadowNode.renderingOrder = -5
+                  pivotBH.addChildNode(shadowNode)
+
+                  // диск аккреции: 40 колец, каждое вращается со своей кеплеровой скоростью
+                  let diskTex = BlackHoleScene.diskTexture()
+                  let rin = rs * Float(BlackHoleScene.diskInner)
+                  let rout = rs * Float(BlackHoleScene.diskOuter)
+                  let ringCount = 40
+                  for k in 0..<ringCount {
+                      let r0 = rin * powf(rout / rin, Float(k) / Float(ringCount))
+                      let r1 = rin * powf(rout / rin, Float(k + 1) / Float(ringCount))
+                      let mid = (r0 + r1) / 2
+                      let t = powf(mid / rin, -0.75)
+                      let col = BlackHoleScene.diskColor(t)
+                      let br = 1.3 * powf(t, 2.2)
+                      let v0 = Float(k) / Float(ringCount)
+                      let v1 = Float(k + 1) / Float(ringCount)
+                      let geo = BlackHoleScene.annulus(radii: [r0, r1], segments: 160, v0: v0, v1: v1) { _, _ in
+                          return SIMD4<Float>(col.x * br, col.y * br, col.z * br, 1)
+                      }
+                      geo.materials = [BlackHoleScene.additiveMaterial(diskTex)]
+                      let node = SCNNode(geometry: geo)
+                      node.renderingOrder = 6
+                      pivotBH.addChildNode(node)
+                      diskRings.append((node: node, period: SgrA.period(atAU: Double(mid))))
+                  }
+
+                  // доплеровское усиление: сторона диска, движущаяся к нам, ярче
+                  var rr = [Float]()
+                  for k in 0...20 { rr.append(rin * powf(rout / rin, Float(k) / 20)) }
+                  let ovGeo = BlackHoleScene.annulus(radii: rr, segments: 180, v0: 0, v1: 0) { r, psi in
+                      let c = max(0, cosf(psi))
+                      let prof = c * c
+                      let fall = powf(rin / r, 1.6)
+                      let b = 0.55 * prof * fall
+                      return SIMD4<Float>(1.0 * b, 0.8 * b, 0.55 * b, 1)
+                  }
+                  ovGeo.materials = [BlackHoleScene.additiveMaterial(nil)]
+                  overlay.geometry = ovGeo
+                  overlay.renderingOrder = 7
+                  pivotBH.addChildNode(overlay)
+
+                  // гравитационная линза: изображение задней части диска и фотонное кольцо
+                  let plane = SCNPlane(width: 1, height: 1)
+                  let lm = SCNMaterial()
+                  lm.lightingModel = .constant
+                  lm.diffuse.contents = BlackHoleScene.lensTexture()
+                  lm.blendMode = .add
+                  lm.isDoubleSided = true
+                  lm.writesToDepthBuffer = false
+                  lm.readsFromDepthBuffer = false
+                  plane.materials = [lm]
+                  lens.geometry = plane
+                  lens.constraints = [SCNBillboardConstraint()]
+                  lens.renderingOrder = 8
+                  let lensSize = rs * 11.0
+                  lens.scale = SCNVector3(lensSize, lensSize, 1)
+                  pivotBH.addChildNode(lens)
+
+                  let bhMarker = Sprites.markerNode(color: UIColor(red: 1.0, green: 0.7, blue: 0.3, alpha: 1))
+                  pivotBH.addChildNode(bhMarker)
+                  world.addChildNode(pivotBH)
+                  pivots.insert(pivotBH, at: 0)
+                  markers.insert(bhMarker, at: 0)
+                  glows.insert(SCNNode(), at: 0)
+
+                  // горячее пятно
+                  let spotPivot = SCNNode()
+                  hotSpotGlow.scale = SCNVector3(rs * 1.6, rs * 1.6, rs * 1.6)
+                  spotPivot.addChildNode(hotSpotGlow)
+                  let spotMarker = Sprites.markerNode(color: UIColor(red: 1.0, green: 0.9, blue: 0.5, alpha: 1))
+                  spotPivot.addChildNode(spotMarker)
+                  world.addChildNode(spotPivot)
+                  pivots.insert(spotPivot, at: 1)
+                  markers.insert(spotMarker, at: 1)
+                  glows.insert(SCNNode(), at: 1)
+              }
+
+              // Текстура диска в полярной развёртке: u — угол, v — радиус (турбулентные потоки)
+              private static func diskTexture() -> UIImage {
+                  let width = 1024
+                  let height = 512
+                  var px = [UInt8](repeating: 255, count: width * height * 4)
+                  px.withUnsafeMutableBufferPointer { pb in
+                      let base = pb.baseAddress!
+                      DispatchQueue.concurrentPerform(iterations: height) { j in
+                          let v = (Double(j) + 0.5) / Double(height)
+                          for i in 0..<width {
+                              let u = (Double(i) + 0.5) / Double(width)
+                              let th = u * 2 * Double.pi
+                              let n = Noise.fbm(cos(th) * 3 + 1, sin(th) * 3 + 1, v * 10, 5)
+                              var val = 0.25 + 1.2 * n * n + 0.25 * sin(v * 120 + 8 * n)
+                              val = max(0.05, min(1.4, val))
+                              let o = (j * width + i) * 4
+                              let b = ImageUtil.byte(val * 0.8)
+                              base[o] = b
+                              base[o + 1] = b
+                              base[o + 2] = b
+                              base[o + 3] = 255
+                          }
+                      }
+                  }
+                  return ImageUtil.make(pixels: px, width: width, height: height, alpha: false)
+              }
+
+              // Текстура линзы: тонкое фотонное кольцо у края тени и размытое вторичное изображение диска
+              private static func lensTexture() -> UIImage {
+                  let n = 512
+                  var px = [UInt8](repeating: 255, count: n * n * 4)
+                  for j in 0..<n {
+                      for i in 0..<n {
+                          let x = (Double(i) + 0.5) / Double(n) * 2 - 1
+                          let y = (Double(j) + 0.5) / Double(n) * 2 - 1
+                          let rho = (x * x + y * y).squareRoot()
+                          let q = rho * 5.5                      // в Rs
+                          var v = 0.0
+                          if q > 2.55 && rho < 1 {
+                              let ring = exp(-pow((q - 2.65) / 0.08, 2)) * 1.4
+                              let halo = 0.5 * exp(-(q - 2.6) / 0.9)
+                              let asym = 0.6 + 0.4 * cos(atan2(y, x))
+                              let edgeFade = 1 - min(1, max(0, (rho - 0.85) / 0.15))
+                              v = (ring + halo) * asym * edgeFade
+                          }
+                          let o = (j * n + i) * 4
+                          px[o] = ImageUtil.byte(v * 1.0)
+                          px[o + 1] = ImageUtil.byte(v * 0.78)
+                          px[o + 2] = ImageUtil.byte(v * 0.52)
+                          px[o + 3] = 255
+                      }
+                  }
+                  return ImageUtil.make(pixels: px, width: n, height: n, alpha: false)
+              }
+
+              // MARK: Положения и физика
+
+              func updatePositions(year: Double) {
+                  positions[0] = V3(0, 0, 0)
+                  // горячее пятно на круговой орбите: период по закону Кеплера
+                  let rSpot = BlackHoleScene.hotSpotRs * SgrA.rsAU
+                  let pSpot = SgrA.period(atAU: rSpot)
+                  let psi = (year / pSpot).truncatingRemainder(dividingBy: 1.0) * 2 * Double.pi
+                  positions[1] = V3(rSpot * cos(psi), 0, -rSpot * sin(psi))
+                  for (i, st) in stars.enumerated() {
+                      positions[2 + i] = st.position(year: year)
+                  }
+              }
+
+              func defaultDistance(_ i: Int) -> Double {
+                  if i == 0 { return 5.0 }
+                  if i == 1 { return 1.0 }
+                  return 700
+              }
+
+              func minDistance(_ i: Int) -> Double {
+                  if i == 0 { return 0.12 }
+                  return 0.05
+              }
+
+              func apply(center: V3, camPos: V3, year: Double, clock: Double) {
+                  let rs = SgrA.rsAU
+                  for i in 0..<positions.count {
+                      let rel = positions[i] - center
+                      pivots[i].position = SCNVector3(Float(rel.x), Float(rel.y), Float(rel.z))
+                      let d = max(simd_length(rel - camPos), 1e-12)
+                      let s = Float(d * 0.028)
+                      markers[i].scale = SCNVector3(s, s, s)
+                      var visualRadius = rs
+                      if i == 0 { visualRadius = rs * 3 }
+                      if i >= 2 { visualRadius = stars[i - 2].radiusAU }
+                      if i >= 2 && i != 2 {
+                          markers[i].isHidden = true
+                      } else {
+                          markers[i].isHidden = visualRadius / d > 0.011
+                      }
+                      if i >= 2 {
+                          let g = Float(max(stars[i - 2].radiusAU * 6, d * 0.012))
+                          glows[i].scale = SCNVector3(g, g, g)
+                      }
+                  }
+
+                  // кольца диска вращаются по Кеплеру: Ω ∝ r^(-3/2)
+                  for ring in diskRings {
+                      let turns = (year / ring.period).truncatingRemainder(dividingBy: 1.0)
+                      ring.node.eulerAngles.y = Float(turns * 2 * Double.pi)
+                  }
+
+                  // яркая сторона диска — та, что движется к камере
+                  let bhRel = -center
+                  let toCam = camPos - bhRel
+                  overlay.eulerAngles.y = Float(atan2(-toCam.x, -toCam.z))
+
+                  orbitGroup.position = SCNVector3(Float(-center.x), Float(-center.y), Float(-center.z))
+              }
+
+              // Текст с физикой для экрана
+              func infoText(focus: Int, camPos: V3, center: V3, year: Double) -> String {
+                  let rs = SgrA.rsAU
+                  let toBH = simd_length(camPos + center)
+                  let dRs = toBH / rs
+                  var dilation = "—"
+                  if dRs > 1.01 {
+                      dilation = String(format: "×%.3f", (1 - 1 / dRs).squareRoot())
+                  }
+                  let massText = String(format: "%.3f", SgrA.massSolar / 1e6)
+                  let rsMkm = String(format: "%.1f", SgrA.rsKm / 1e6)
+                  let rsAUText = String(format: "%.3f", rs)
+                  let ly = Int(SgrA.distanceLightYears)
+                  if focus == 0 {
+                      let isco = SgrA.period(atAU: 3 * rs) * 365.25 * 86400 / 60
+                      let iscoText = String(format: "%.0f", isco)
+                      let dText = String(format: "%.3g", dRs)
+                      return "Sgr A* · \(massText) млн M☉ · Rs = \(rsMkm) млн км (\(rsAUText) а.е.) · \(ly) св. лет от нас\n"
+                          + "Камера: \(dText) Rs · время идёт \(dilation) · оборот на 3 Rs = \(iscoText) мин"
+                  }
+                  if focus == 1 {
+                      let pSpot = SgrA.period(atAU: BlackHoleScene.hotSpotRs * rs) * 365.25 * 24 * 60
+                      let pText = String(format: "%.0f", pSpot)
+                      return "Горячее пятно на 4 Rs · период обращения \(pText) мин (по закону Кеплера; вспышки Sgr A* ~ 45 мин)\n"
+                          + "Камера: время идёт \(dilation)"
+                  }
+                  let st = stars[focus - 2]
+                  let r = simd_length(positions[focus])
+                  let v = st.speedKmS(atAU: r)
+                  let beta = v / SgrA.lightSpeedKmS * 100
+                  let k = ceil((year - st.t0) / st.period)
+                  let next = st.t0 + k * st.period
+                  let rText = String(format: "%.0f", r)
+                  let rsText = String(format: "%.0f", r / rs)
+                  let vText = String(format: "%.0f", v)
+                  let bText = String(format: "%.2f", beta)
+                  let pText = String(format: "%.2f", st.period)
+                  let nText = String(format: "%.1f", next)
+                  let precText = String(format: "%.0f", st.precessionPerOrbit * 180 / Double.pi * 60)
+                  return "\(st.name) · r = \(rText) а.е. (\(rsText) Rs) · v = \(vText) км/с (\(bText)% c)\n"
+                      + "Период \(pText) лет · следующий периастр \(nText) · прецессия \(precText)′ за оборот"
+              }
+          }
+
           // MARK: ===== Engine =====
           // Орбитальная камера вокруг точки фокуса
           final class OrbitCam {
@@ -1888,9 +2435,10 @@ jobs:
               ]
 
               @Published var ready = false
-              @Published var isGalaxy = true
+              @Published var mode = 0            // 0 — галактика, 1 — солнечная система, 2 — чёрная дыра
               @Published var galaxyFocus = 0
               @Published var solarFocus = 0
+              @Published var bhFocus = 0
               @Published var speedIndex = 3
               @Published var showOrbits = true
               @Published var showLabels = true
@@ -1898,16 +2446,22 @@ jobs:
               @Published var infoText = ""
               @Published var toast = ""
 
+              var isGalaxy: Bool { return mode == 0 }
+              var isSolar: Bool { return mode == 1 }
+              var isBlackHole: Bool { return mode == 2 }
+
               private var galaxy: GalaxyScene?
               private var solar: SolarScene?
+              private var blackHole: BlackHoleScene?
               private let gcam = OrbitCam(yaw: 0.0, pitch: 1.05, dist: 200)
               private let scam = OrbitCam(yaw: 0.5, pitch: 0.7, dist: 90)
+              private let bcam = OrbitCam(yaw: 0.6, pitch: 0.32, dist: 5)
 
               private weak var view: SCNView?
               private var labels = [UILabel]()
 
               // состояние потока отрисовки
-              private var activeGalaxy = true
+              private var activeMode = 0
               private var lastTime: TimeInterval = 0
               private var clock: Double = 0
               private var publishClock: Double = 0
@@ -1915,6 +2469,9 @@ jobs:
               private var speed: Double = 86400
               private var pendingGalaxyFocus: Int? = nil
               private var pendingSolarFocus: Int? = nil
+              private var pendingBHFocus: Int? = nil
+              private var bCenter = V3(0, 0, 0)
+              private var bhFocusIndex = 0
               private var galaxyTarget = V3(0, 0, 0)
               private var gCenter = V3(0, 0, 0)
               private var sCenter = V3(0, 0, 0)
@@ -1939,10 +2496,12 @@ jobs:
                   DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                       let g = GalaxyScene()
                       let s = SolarScene()
+                      let b = BlackHoleScene()
                       DispatchQueue.main.async {
                           guard let self = self else { return }
                           self.galaxy = g
                           self.solar = s
+                          self.blackHole = b
                           self.ready = true
                           self.applyMode()
                       }
@@ -1970,21 +2529,38 @@ jobs:
               }
 
               private func applyMode() {
-                  guard let v = view, let g = galaxy, let s = solar else { return }
-                  if isGalaxy {
+                  guard let v = view, let g = galaxy, let s = solar, let b = blackHole else { return }
+                  switch mode {
+                  case 0:
                       v.scene = g.scene
                       v.pointOfView = g.cameraNode
-                  } else {
+                  case 1:
                       v.scene = s.scene
                       v.pointOfView = s.cameraNode
+                  default:
+                      v.scene = b.scene
+                      v.pointOfView = b.cameraNode
                   }
               }
 
-              func setMode(galaxy g: Bool) {
-                  isGalaxy = g
-                  activeGalaxy = g
+              func setMode(_ m: Int) {
+                  mode = m
+                  activeMode = m
                   lastTime = 0
                   applyMode()
+              }
+
+              func setBHFocus(_ i: Int) {
+                  bhFocus = i
+                  pendingBHFocus = i
+              }
+
+              private func activeCam() -> OrbitCam {
+                  switch activeMode {
+                  case 0: return gcam
+                  case 1: return scam
+                  default: return bcam
+                  }
               }
 
               func setGalaxyFocus(_ i: Int) {
@@ -2036,7 +2612,7 @@ jobs:
                   lastTouch = CACurrentMediaTime()
                   let t = g.translation(in: g.view)
                   g.setTranslation(CGPoint.zero, in: g.view)
-                  let cam = activeGalaxy ? gcam : scam
+                  let cam = activeCam()
                   cam.yaw -= Double(t.x) * 0.006
                   cam.pitch += Double(t.y) * 0.006
                   cam.pitch = max(-1.5, min(1.5, cam.pitch))
@@ -2047,7 +2623,7 @@ jobs:
                   let s = Double(g.scale)
                   g.scale = 1
                   if s > 0.01 {
-                      let cam = activeGalaxy ? gcam : scam
+                      let cam = activeCam()
                       cam.goal = cam.goal / s
                   }
               }
@@ -2071,26 +2647,30 @@ jobs:
                       }
                   }
                   if best < 0 { return }
-                  if activeGalaxy {
+                  if activeMode == 0 {
                       setGalaxyFocus(best)
-                  } else {
+                  } else if activeMode == 1 {
                       setSolarFocus(best)
+                  } else {
+                      setBHFocus(best)
                   }
               }
 
               // MARK: Цикл отрисовки
 
               func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-                  guard galaxy != nil, solar != nil else { return }
+                  guard galaxy != nil, solar != nil, blackHole != nil else { return }
                   var dt = 0.0
                   if lastTime != 0 { dt = min(0.1, time - lastTime) }
                   lastTime = time
                   clock += dt
 
-                  if activeGalaxy {
+                  if activeMode == 0 {
                       updateGalaxy(dt)
-                  } else {
+                  } else if activeMode == 1 {
                       updateSolar(dt)
+                  } else {
+                      updateBlackHole(dt)
                   }
 
                   publishClock += dt
@@ -2147,6 +2727,44 @@ jobs:
                   let d = max(simd_length(sunRel - cp), 1e-9)
                   let s = Float(d * 0.02)
                   galaxy.sunMarker.scale = SCNVector3(s, s, s)
+                  let cRel = V3(0, 0, 0) - center
+                  let dc = max(simd_length(cRel - cp), 1e-9)
+                  let sc = Float(dc * 0.02)
+                  galaxy.centerMarker.scale = SCNVector3(sc, sc, sc)
+              }
+
+              private func updateBlackHole(_ dt: Double) {
+                  guard let bh = blackHole else { return }
+                  jd += dt * speed / 86400.0
+                  let year = 2000.0 + (jd - 2451545.0) / 365.25
+                  bh.updatePositions(year: year)
+
+                  if let f = pendingBHFocus {
+                      pendingBHFocus = nil
+                      bhFocusIndex = f
+                      bcam.offset = bCenter - bh.positions[f]
+                      bcam.goal = bh.defaultDistance(f)
+                  }
+                  bcam.offset = bcam.offset * exp(-dt * 3.5)
+                  let center = bh.positions[bhFocusIndex] + bcam.offset
+                  bCenter = center
+
+                  smoothDistance(bcam, minD: bh.minDistance(bhFocusIndex), maxD: 30000, dt: dt)
+                  idleSpin(bcam, dt: dt)
+
+                  let cp = bcam.position()
+                  bh.orbitGroup.isHidden = !orbitsOn
+                  bh.apply(center: center, camPos: cp, year: year, clock: clock)
+                  bh.cameraNode.position = SCNVector3(Float(cp.x), Float(cp.y), Float(cp.z))
+                  bh.cameraNode.look(at: SCNVector3Zero)
+
+                  let far = max(bcam.dist * 400, 2000)
+                  if let cam = bh.cameraNode.camera {
+                      cam.zNear = bcam.dist * 0.02
+                      cam.zFar = far
+                  }
+                  let sf = Float(far * 0.4)
+                  bh.starfield.scale = SCNVector3(sf, sf, sf)
               }
 
               private func updateSolar(_ dt: Double) {
@@ -2187,10 +2805,15 @@ jobs:
               private func publishTexts() {
                   var info = ""
                   var date = ""
-                  if activeGalaxy {
+                  if activeMode == 2 {
+                      if let bh = blackHole {
+                          info = bh.infoText(focus: bhFocusIndex, camPos: bcam.position(), center: bCenter, year: 2000.0 + (jd - 2451545.0) / 365.25)
+                          date = Engine.dateFormatter.string(from: Astro.date(fromJD: jd))
+                      }
+                  } else if activeMode == 0 {
                       let ly = Int(gcam.dist * 1000)
                       if galaxyFocus == 0 {
-                          info = "Центр Галактики · камера в \(ly) св. годах · Солнце в ~26 700 св. годах от центра"
+                          info = "Центр Галактики · в центре чёрная дыра Sgr A* (4,3 млн масс Солнца) · камера в \(ly) св. годах"
                       } else {
                           info = "Солнце в рукаве Ориона · камера в \(ly) св. годах"
                       }
@@ -2227,10 +2850,14 @@ jobs:
 
               // Подписи объектов поверх сцены
               func renderer(_ renderer: SCNSceneRenderer, willRenderScene scene: SCNScene, atTime time: TimeInterval) {
-                  guard let galaxy = galaxy, let solar = solar else { return }
+                  guard let galaxy = galaxy, let solar = solar, let bh = blackHole else { return }
                   var items = [LabelItem]()
-                  if activeGalaxy {
-                      items.append(LabelItem(text: "Центр Галактики", node: galaxy.centerAnchor, index: 0))
+                  if activeMode == 2 {
+                      items.append(LabelItem(text: "Sgr A*", node: bh.pivots[0], index: 0))
+                      items.append(LabelItem(text: "Горячее пятно", node: bh.pivots[1], index: 1))
+                      items.append(LabelItem(text: "S2", node: bh.pivots[2], index: 2))
+                  } else if activeMode == 0 {
+                      items.append(LabelItem(text: "Sgr A* · чёрная дыра", node: galaxy.centerAnchor, index: 0))
                       items.append(LabelItem(text: "Солнце", node: galaxy.sunAnchor, index: 1))
                   } else {
                       for i in 0..<solar.bodies.count where solar.visible[i] {
@@ -2322,11 +2949,14 @@ jobs:
 
                       if engine.ready {
                           VStack(spacing: 8) {
-                              HStack(spacing: 8) {
-                                  chip("Галактика", active: engine.isGalaxy) { engine.setMode(galaxy: true) }
-                                  chip("Солнечная система", active: !engine.isGalaxy) { engine.setMode(galaxy: false) }
+                              ScrollView(.horizontal, showsIndicators: false) {
+                                  HStack(spacing: 8) {
+                                      chip("Галактика", active: engine.mode == 0) { engine.setMode(0) }
+                                      chip("Солнечная система", active: engine.mode == 1) { engine.setMode(1) }
+                                      chip("Чёрная дыра", active: engine.mode == 2) { engine.setMode(2) }
+                                  }
                               }
-                              if !engine.isGalaxy {
+                              if engine.mode != 0 {
                                   Text(engine.dateText)
                                       .font(.system(size: 12, weight: .medium, design: .monospaced))
                                       .foregroundColor(.white.opacity(0.85))
@@ -2335,6 +2965,7 @@ jobs:
                                   .font(.system(size: 12))
                                   .foregroundColor(.white.opacity(0.85))
                                   .multilineTextAlignment(.center)
+                                  .fixedSize(horizontal: false, vertical: true)
                               if !engine.toast.isEmpty {
                                   Text(engine.toast)
                                       .font(.system(size: 13, weight: .semibold))
@@ -2372,14 +3003,17 @@ jobs:
 
               @ViewBuilder
               private var bottomBar: some View {
-                  if engine.isGalaxy {
-                      HStack(spacing: 8) {
-                          chip("Центр Галактики", active: engine.galaxyFocus == 0) { engine.setGalaxyFocus(0) }
-                          chip("Солнце", active: engine.galaxyFocus == 1) { engine.setGalaxyFocus(1) }
-                          chip("📷", active: false) { engine.takeScreenshot() }
-                          chip("Подписи", active: engine.showLabels) { engine.toggleLabels() }
+                  if engine.mode == 0 {
+                      ScrollView(.horizontal, showsIndicators: false) {
+                          HStack(spacing: 8) {
+                              chip("Центр Галактики", active: engine.galaxyFocus == 0) { engine.setGalaxyFocus(0) }
+                              chip("Солнце", active: engine.galaxyFocus == 1) { engine.setGalaxyFocus(1) }
+                              chip("К чёрной дыре", active: false) { engine.setMode(2) }
+                              chip("📷", active: false) { engine.takeScreenshot() }
+                              chip("Подписи", active: engine.showLabels) { engine.toggleLabels() }
+                          }
                       }
-                  } else {
+                  } else if engine.mode == 1 {
                       VStack(spacing: 8) {
                           ScrollView(.horizontal, showsIndicators: false) {
                               HStack(spacing: 8) {
@@ -2388,20 +3022,38 @@ jobs:
                                   }
                               }
                           }
-                          ScrollView(.horizontal, showsIndicators: false) {
-                              HStack(spacing: 8) {
-                                  ForEach(0..<Engine.speeds.count, id: \.self) { i in
-                                      chip(Engine.speeds[i].0, active: engine.speedIndex == i) { engine.setSpeed(i) }
-                                  }
-                                  chip("Сейчас", active: false) { engine.resetTime() }
-                              }
-                          }
-                          HStack(spacing: 8) {
-                              chip("📷 Снимок", active: false) { engine.takeScreenshot() }
-                              chip("Орбиты", active: engine.showOrbits) { engine.toggleOrbits() }
-                              chip("Подписи", active: engine.showLabels) { engine.toggleLabels() }
-                          }
+                          speedBar
+                          toggleBar
                       }
+                  } else {
+                      VStack(spacing: 8) {
+                          HStack(spacing: 8) {
+                              chip("Sgr A*", active: engine.bhFocus == 0) { engine.setBHFocus(0) }
+                              chip("Горячее пятно", active: engine.bhFocus == 1) { engine.setBHFocus(1) }
+                              chip("Звезда S2", active: engine.bhFocus == 2) { engine.setBHFocus(2) }
+                          }
+                          speedBar
+                          toggleBar
+                      }
+                  }
+              }
+
+              private var speedBar: some View {
+                  ScrollView(.horizontal, showsIndicators: false) {
+                      HStack(spacing: 8) {
+                          ForEach(0..<Engine.speeds.count, id: \.self) { i in
+                              chip(Engine.speeds[i].0, active: engine.speedIndex == i) { engine.setSpeed(i) }
+                          }
+                          chip("Сейчас", active: false) { engine.resetTime() }
+                      }
+                  }
+              }
+
+              private var toggleBar: some View {
+                  HStack(spacing: 8) {
+                      chip("📷 Снимок", active: false) { engine.takeScreenshot() }
+                      chip("Орбиты", active: engine.showOrbits) { engine.toggleOrbits() }
+                      chip("Подписи", active: engine.showLabels) { engine.toggleLabels() }
                   }
               }
 
